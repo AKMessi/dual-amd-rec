@@ -1,0 +1,15 @@
+build/
+out/
+recordings/
+.vs/
+*.mkv
+*.h264
+*.h265
+*.hevc
+*.mp4
+*.log
+*.pdb
+*.ilk
+*.obj
+*.exe
+CMakeUserPresets.json

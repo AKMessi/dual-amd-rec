@@ -1,0 +1,178 @@
+# DualAMDRec v2.0
+
+Lightweight, zero-compositor, zero-hook Windows 11 x64 game recorder built in C++20 for dual-AMD systems—especially encoder-less RDNA 2 GPUs (**RX 6400 / RX 6500 XT**) paired with a Ryzen APU iGPU (developed & tested on **AMD Radeon RX 6400 + AMD Radeon Vega 8 / VCN 1.0**).
+
+## Architecture (v2.0 Extreme Smoothness & Quality Pipeline)
+
+```
+RX 6400 (Capture GPU, Primary Output)
+  ├── DXGI Desktop Duplication (IDXGIOutputDuplication, zero hooks / anti-cheat safe)
+  │     ├── Exact rational pacing + soft DWM LastPresentTime PLL (locks ~1.5 ms post-VBlank)
+  │     ├── Smooth CFR-snapped 100 ns timestamps + zero-drop frame duplication on static scenes
+  │     ├── GPU Hardware Pointer Capture (Color / Monochrome AND-XOR / Masked Color)
+  │     └── Auto-recovers from DXGI_ERROR_ACCESS_LOST (Alt-Tab, UAC, resolution change)
+  ├── Embedded HLSL Compute Shader (cs_5_0, BT.709 limited-range)
+  │     ├── Native 1:1 SrcTex.Load() (bit-exact) OR 16-tap Lanczos2 sharpening downscaler
+  │     ├── Optional 4x4 ordered Bayer sub-LSB dithering (eliminates dark-scene gradient banding)
+  │     └── Single-pass BGRA -> NV12 (R8_UNORM Y + R8G8_UNORM UV) + GPU cursor compositing
+  └── 6-Slot Non-Blocking Staging FIFO (D3D11_MAP_FLAG_DO_NOT_WAIT, 1-in/1-out shock absorber) + Zero-GPU-Work Duplicate Bypass
+          │  (never stalls capture clock or halves framerate even at 99% GPU load; AVX2 VMOVNTDQA readback)
+          ▼
+    Refcounted 64B-Aligned NV12 Pool (20 frames) + Bounded Lock-Free SPSC Queue (capacity 12 = 200 ms)
+          │  (system RAM transfer — no cross-GPU shared handles across split AMD drivers)
+          ▼
+Vega 8 iGPU (Encode GPU, VCN 1.0)
+  ├── Explicit ID3D11Device bound to Vega 8 adapter (never nullptr)
+  ├── Dynamic AMF loader (amfrt64.dll + automatic split-branch DriverStore amfrtdrv64.dll fallback)
+  ├── AVX2 VMOVNTDQ non-temporal upload (bypasses Ryzen 3 3200G 4 MB L3 cache to protect game 1% lows)
+  ├── Pooled Vega 8 AMFSurface (AMF_MEMORY_DX11 / AMF_SURFACE_NV12)
+  └── Async SubmitInput + QueryOutput threads
+        └── HEVC Main / AVC High, QUALITY preset, 2-ref frames, I-frame QP = QP-2, VBAQ (VBR)
+          │
+          ├── + Dedicated WASAPI Loopback Thread (48 kHz 16-bit stereo PCM, 4-point Catmull-Rom cubic
+          │     resampler, continuous sample-counted clock with 25 ms drift guard)
+          ▼
+Self-Contained Crash-Safe Matroska (.mkv) Muxer (Dedicated Async Disk Writer Thread)
+  └── 0.1 ms (100 µs) TimestampScale, unknown-size Segment during capture, 512 KiB buffered async I/O,
+      per-keyframe flushed Clusters, ISO 14496-15 avcC/hvcC CodecPrivate, BT.709 Colour metadata,
+      SeekHead + Cues + Duration patched on clean stop
+```
+
+### Split-Driver-Branch Dual-AMD Support
+On Windows 11, RX 6400 (RDNA 2, `32.0.x` driver branch) and Vega 8 (Polaris/Vega, `31.0.x` driver branch) run on separate AMD driver branches. `C:\Windows\System32\amfrt64.dll` typically forwards to the newer RDNA 2 `amfrtdrv64.dll`, which reports `AMF_CODEC_NOT_SUPPORTED` when bound to Vega 8's D3D11 device. DualAMDRec loads `amfrt64.dll` first and, when no hardware encoder is exposed on the encode adapter, automatically resolves the encode GPU's matching DriverStore `amfrtdrv64.dll` via Windows Display Class metadata (`VEN_1002&DEV_xxxx`) with `LOAD_WITH_ALTERED_SEARCH_PATH`.
+
+## Prerequisites
+
+- **Windows 11 x64**
+- **Visual Studio 2022** (or Build Tools / user-local MSVC 2022 + Windows 11 SDK)
+- **CMake 3.24+** and **Git** on `PATH`
+- AMD drivers installed for both GPUs (Vega 8 enabled in BIOS/Device Manager)
+- **Zero external runtime dependencies** (static CRT `/MT`, built-in OS DLLs only; AMF headers v1.5.3 fetched automatically at configure time via CMake `FetchContent`)
+
+## Quick Start (Ready to Record)
+
+Pre-configured launchers save timestamped `.mkv` files into `recordings\` by default (set the `DUALAMDREC_OUT` environment variable, e.g. `setx DUALAMDREC_OUT "D:\Recordings"`, to redirect all launchers to another folder or drive):
+
+- Double-click **`Record_1080p60_HEVC.bat`** — **Daily Driver:** 1080p60 HEVC `quality` preset, CQP 20 (`I=18 / P=20`), Bayer dither, desktop audio (`F9` toggles start/stop, `Ctrl+C` cleanly finalizes).
+- Double-click **`Record_1080p60_Action_VBR.bat`** — **Fast-Action / Racing (Forza, Shooters):** 1080p60 HEVC `speed` preset (`75 fps` Vega 8 headroom), Peak-Constrained VBR `28 Mbps` (`peak 42 Mbps`) + **VBAQ** perceptual quality — prevents 100+ Mbps spikes from overloading Vega 8 VCN 1.0 during high-speed racing.
+- Double-click **`Record_1080p50_Action_VBR.bat`** — **100 Hz-Sync Fast-Action / Racing:** 1080p50 (`100 Hz ÷ 2`) HEVC `speed` preset, Peak-Constrained VBR `28 Mbps` (`peak 42 Mbps`) + **VBAQ** — cuts CPU/GPU/VCN load by 17% while staying locked 2:1 to a 100 Hz display.
+- Double-click **`Record_1080p60_Ultra.bat`** — **Maximum Visual Fidelity (Scenic / Story Games like RDR2):** 1080p60 HEVC `quality` preset, CQP 18 (`I=16 / P=18`) for archival/editing footage.
+- Double-click **`Record_1080p50_100HzSync.bat`** — **Zero-Judder 100 Hz Monitor Mode (Scenic):** 1080p50 HEVC `quality` preset, CQP 19 (`I=17 / P=19`) — exact `100 Hz ÷ 2` integer divisor for zero 3:2 pulldown stutter on a 100 Hz display.
+- Double-click **`Record_720p60_HEVC.bat`** — **Lowest Overhead:** 720p60 HEVC `quality` preset, CQP 20 with **16-tap Lanczos2** on-GPU sharpening downscale (minimum PCIe + RAM bandwidth).
+- Double-click **`Probe_GPUs.bat`** — Verifies capture GPU + iGPU AMF encoders.
+
+> **100 Hz FreeSync Smoothness Tip:** On 100 Hz FreeSync displays (50–100 Hz), for butter-smooth recordings either cap the game at **60 fps** (so FreeSync drops the display to 60 Hz for an exact 1:1 lock) or cap at **50 fps** and use **`Record_1080p50_Action_VBR.bat`** / **`Record_1080p50_100HzSync.bat`** (exact 2:1 integer lock with 100 Hz).
+
+## Build (PowerShell + MSVC 2022)
+
+Run the included build script (auto-detects either Visual Studio 2022 or the user-local MSVC 2022 + Windows 11 SDK + CMake toolchain):
+
+```powershell
+.\build.ps1
+# Or for a clean rebuild:
+.\build.ps1 -Clean
+```
+
+Or invoke CMake directly with Visual Studio 2022:
+
+```powershell
+# Configure (fetches official AMD AMF headers via sparse FetchContent)
+cmake -B build -G "Visual Studio 17 2022" -A x64
+
+# Build standalone static-CRT Release binary
+cmake --build build --config Release
+```
+
+The compiled executable is placed at `build\bin\DualAMDRec.exe` (Ninja / `build.ps1`) or `build\bin\Release\DualAMDRec.exe` (Visual Studio generator).
+
+## Hardware Verification
+
+Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder initialization:
+
+```powershell
+# List all DXGI adapters, attached outputs, and auto-selected [CAPTURE] / [ENCODE] GPUs
+.\build\bin\DualAMDRec.exe --list-gpus
+
+# Run full Vega 8 AMF HEVC & AVC capability + 1080p60 NV12 Init self-test
+.\build\bin\DualAMDRec.exe --probe
+```
+
+## Recommended Recording Presets
+
+### 1080p60 Local Recording (Best Quality / Size Balance — HEVC Quality CQP 20)
+```powershell
+.\build\bin\DualAMDRec.exe --codec hevc --fps 60 --qp 20 --preset quality
+```
+
+### 1080p60 Archival / Ultra Quality (HEVC Quality CQP 18)
+```powershell
+.\build\bin\DualAMDRec.exe --codec hevc --fps 60 --qp 18 --preset quality
+```
+
+### 1080p50 Exact 100 Hz Divisor (Zero 3:2 Pulldown Judder on 100 Hz Displays)
+```powershell
+.\build\bin\DualAMDRec.exe --codec hevc --fps 50 --qp 19 --preset quality
+```
+
+### 720p60 Low-Overhead / Competitive Games (16-Tap Lanczos2 On-GPU Downscale)
+```powershell
+.\build\bin\DualAMDRec.exe --codec hevc --width 1280 --height 720 --fps 60 --qp 20 --preset quality --filter lanczos
+```
+
+### 1080p60 Maximum Editor Compatibility (H.264 / AVC, B-Frames Disabled for VCN 1.0)
+```powershell
+.\build\bin\DualAMDRec.exe --codec avc --fps 60 --qp 19 --preset balanced
+```
+
+### 1080p60 Fixed Target Bitrate (Peak-Constrained VBR + VBAQ Perceptual Allocation)
+```powershell
+.\build\bin\DualAMDRec.exe --codec hevc --fps 60 --bitrate 20000 --preset quality
+```
+
+### Raw Elementary Video Stream Only (No Audio / No MKV Container)
+```powershell
+.\build\bin\DualAMDRec.exe --raw-only --codec hevc --fps 60 --qp 20 -o capture.h265
+```
+
+## Controls & Live Telemetry
+
+- **`F9` (Global Hotkey):** Toggle recording stop/start from inside any game. Each toggle writes a new timestamped `.mkv` (or `_002`, `_003` suffix when `-o` is specified). Pass `--wait-hotkey` to launch idle until `F9` is pressed.
+- **`Ctrl+C`:** Clean shutdown — stops capture, drains all frames through Vega 8 AMF until `AMF_EOF`, flushes the async disk writer, writes Matroska `Cues`/`SeekHead`/`Duration`, and closes the file.
+- **Live Status (updated every 2 seconds):**
+  ```text
+  Cap FPS: 60.0 | Enc FPS: 60.0 | Dropped: 0 | Copy+Map: 0.40 ms | Output: 18.20 MB
+  ```
+
+## CLI Reference
+
+| Flag | Default | Description |
+|---|---|---|
+| `--list-gpus` | off | Enumerate DXGI adapters, outputs, and auto-selected capture/encode GPUs |
+| `--probe` | off | Self-test Vega 8 AMF HEVC & AVC caps, Init, ExtraData, and DX11 NV12 surfaces |
+| `--capture-gpu <idx>` | auto (primary output) | Override capture DXGI adapter index |
+| `--encode-gpu <idx>` | auto (Vega / 2nd AMD) | Override encode DXGI adapter index |
+| `--codec <hevc\|avc>` | `hevc` | Hardware encoder (`av1` rejected; unsupported on VCN 1.0) |
+| `--preset <speed\|balanced\|quality>` | `quality` | AMF quality/speed preset |
+| `--fps <1..240>` | `60` | Rational waitable-timer + DWM PLL capture framerate |
+| `--width <px>` / `--height <px>` | native | Output NV12 resolution (even integers; enables 1-pass GPU downscale) |
+| `--filter <lanczos\|bilinear>` | `lanczos` | Downscale filter when output resolution differs from capture resolution |
+| `--qp <0..51>` | `20` | Constant QP value (`I = qp-2`, `P = qp`; default rate control) |
+| `--bitrate <kbps>` | off (CQP) | Switch to Peak-Constrained VBR (`peak = 1.5x target`, VBAQ enabled) |
+| `-o, --output <path>` | timestamped `.mkv` | Explicit output file path |
+| `--raw-only` | off | Write raw Annex-B `.h265`/`.h264` elementary stream without MKV or audio |
+| `--no-audio` | off | Disable WASAPI desktop audio loopback |
+| `--no-cursor` | off | Hide GPU hardware mouse cursor overlay |
+| `--no-dither` | off | Disable 4x4 ordered Bayer luma dithering |
+| `--wait-hotkey` | off | Wait for `F9` before starting the first recording |
+| `--duration <sec>` | `0` (manual) | Automatically stop and finalize after N seconds |
+
+## Anti-Cheat & Crash Safety
+
+- **Anti-Cheat Safe:** Uses only Windows Desktop Duplication (`IDXGIOutputDuplication`) and WASAPI loopback. No DLL injection, no graphics API hooks, no kernel drivers.
+- **Crash & Disk-Full Safe:** Matroska `.mkv` files open with an unknown-size EBML `Segment`, write via a dedicated async disk thread with a 512 KiB stdio buffer, flush completed keyframe-aligned `Cluster`s directly to disk, cleanly finalize even when the console window's `X` button is clicked, and automatically finalize before the output drive drops below 250 MB free so the seek index is never lost.
+- **Device-Switch & Resolution-Switch Resilient:** Automatically recovers from `DXGI_ERROR_ACCESS_LOST` (Alt-Tab / UAC / fullscreen transitions) and `AUDCLNT_E_DEVICE_INVALIDATED` (wireless headset sleep/disconnect or Windows audio output switch).
+- **Universal Hardware Playback:** Stamps exact ITU-T HEVC levels (`Level 4.1` for 1080p60, `Level 4.0` for 720p60) and ITU-R BT.709 Type-0 left-sited 4:2:0 chroma so phones, tablets, TVs, VLC, MPV, and editors hardware-decode cleanly with zero chroma shift.
+
+## License
+
+Released under the [MIT License](LICENSE). Third-party AMD AMF headers are fetched at build time from [GPUOpen-LibrariesAndSDKs/AMF](https://github.com/GPUOpen-LibrariesAndSDKs/AMF) under their respective MIT license.
