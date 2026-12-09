@@ -18,10 +18,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure CMake (Visual Studio 2022 x64)
+      - name: Configure CMake (Visual Studio x64)
         shell: pwsh
         run: |
-          cmake -B build -G "Visual Studio 17 2022" -A x64
+          cmake -B build -A x64
 
       - name: Build Release binary (static CRT, zero external DLLs)
         shell: pwsh

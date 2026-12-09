@@ -44,7 +44,7 @@ On Windows 11, RX 6400 (RDNA 2, `32.0.x` driver branch) and Vega 8 (Polaris/Vega
 ## Prerequisites
 
 - **Windows 11 x64**
-- **Visual Studio 2022** (or Build Tools / user-local MSVC 2022 + Windows 11 SDK)
+- **Visual Studio 2022 / 2026** (or Build Tools / user-local MSVC + Windows 11 SDK)
 - **CMake 3.24+** and **Git** on `PATH`
 - AMD drivers installed for both GPUs (Vega 8 enabled in BIOS/Device Manager)
 - **Zero external runtime dependencies** (static CRT `/MT`, built-in OS DLLs only; AMF headers v1.5.3 fetched automatically at configure time via CMake `FetchContent`)
@@ -75,11 +75,11 @@ Run the included build script (auto-detects either Visual Studio 2022 or the use
 .\build.ps1 -Clean
 ```
 
-Or invoke CMake directly with Visual Studio 2022:
+Or invoke CMake directly with Visual Studio:
 
 ```powershell
 # Configure (fetches official AMD AMF headers via sparse FetchContent)
-cmake -B build -G "Visual Studio 17 2022" -A x64
+cmake -B build -A x64
 
 # Build standalone static-CRT Release binary
 cmake --build build --config Release

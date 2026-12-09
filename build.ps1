@@ -31,8 +31,8 @@ if ($Clean -and (Test-Path (Join-Path $root 'build'))) {
 }
 
 if ($useVsGen) {
-    Write-Host '[DualAMDRec] Configuring with Visual Studio 2022 generator...'
-    cmake -B build -G "Visual Studio 17 2022" -A x64
+    Write-Host '[DualAMDRec] Configuring with Visual Studio x64 generator...'
+    cmake -B build -A x64
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Host '[DualAMDRec] Building Release...'
     cmake --build build --config Release
