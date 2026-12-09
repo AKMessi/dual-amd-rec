@@ -1,6 +1,8 @@
 build/
+dist/
 out/
 recordings/
+release_stage/
 .vs/
 *.mkv
 *.h264

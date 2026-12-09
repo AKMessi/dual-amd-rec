@@ -51,6 +51,8 @@ On Windows 11, RX 6400 (RDNA 2, `32.0.x` driver branch) and Vega 8 (Polaris/Vega
 
 ## Quick Start (Ready to Record)
 
+**No Visual Studio or CMake needed:** grab the ready-to-run ~640 KB standalone binary + launchers from [**Releases (`DualAMDRec-v2.0.0-win64.zip`)**](https://github.com/AKMessi/dual-amd-rec/releases/latest), unzip anywhere, run `Probe_GPUs.bat` once, and double-click a recording preset.
+
 Pre-configured launchers save timestamped `.mkv` files into `recordings\` by default (set the `DUALAMDREC_OUT` environment variable, e.g. `setx DUALAMDREC_OUT "D:\Recordings"`, to redirect all launchers to another folder or drive):
 
 - Double-click **`Record_1080p60_HEVC.bat`** — **Daily Driver:** 1080p60 HEVC `quality` preset, CQP 20 (`I=18 / P=20`), Bayer dither, desktop audio (`F9` toggles start/stop, `Ctrl+C` cleanly finalizes).

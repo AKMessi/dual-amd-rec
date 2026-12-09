@@ -1,10 +1,11 @@
 @echo off
 setlocal
 title DualAMDRec - 1080p50 HEVC (Exact 100Hz/2 Sync, Zero Judder)
-set "EXE=%~dp0build\bin\DualAMDRec.exe"
+set "EXE=%~dp0DualAMDRec.exe"
+if not exist "%EXE%" set "EXE=%~dp0build\bin\DualAMDRec.exe"
 if not exist "%EXE%" set "EXE=%~dp0build\bin\Release\DualAMDRec.exe"
 if not exist "%EXE%" (
-    echo [ERROR] DualAMDRec.exe not found. Run build.ps1 first.
+    echo [ERROR] DualAMDRec.exe not found. Place DualAMDRec.exe next to this .bat or run build.ps1 first.
     pause
     exit /b 1
 )

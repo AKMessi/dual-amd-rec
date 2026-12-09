@@ -1,0 +1,134 @@
+name: Build & Publish Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-win64:
+    name: Build x64 Release & Publish GitHub Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (Visual Studio 2022 x64)
+        shell: pwsh
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build Release binary (static CRT, zero external DLLs)
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+
+      - name: Smoke-test CLI binary
+        shell: pwsh
+        run: |
+          $exe = "build\bin\Release\DualAMDRec.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          & $exe --help
+          if ($LASTEXITCODE -ne 0) { throw "DualAMDRec.exe --help exited with $LASTEXITCODE" }
+          $info = Get-Item $exe
+          Write-Host ("Built DualAMDRec.exe: {0:N0} bytes ({1:F1} KB)" -f $info.Length, ($info.Length / 1KB))
+
+      - name: Package standalone win64 release zip + SHA256SUMS
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          if (-not $tag -or $tag -eq "main") { $tag = "v2.0.0" }
+          $stage = "release_stage"
+          $dist  = "dist"
+          New-Item -ItemType Directory -Force -Path $stage, $dist | Out-Null
+
+          Copy-Item "build\bin\Release\DualAMDRec.exe" $stage
+          Copy-Item "Probe_GPUs.bat" $stage
+          Copy-Item "Record_*.bat" $stage
+          Copy-Item "README.md" $stage
+          Copy-Item "LICENSE" $stage
+
+          $zipName = "DualAMDRec-$tag-win64.zip"
+          $zipPath = Join-Path $dist $zipName
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+          $exeHash = (Get-FileHash "$stage\DualAMDRec.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exeKb   = [Math]::Round((Get-Item "$stage\DualAMDRec.exe").Length / 1KB, 1)
+
+          @(
+            "$zipHash  $zipName"
+            "$exeHash  DualAMDRec.exe"
+          ) | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
+
+          $template = @'
+          ## DualAMDRec __TAG__ (Windows 11 x64 — Standalone Zero-Dependency Build)
+
+          Lightweight (~__EXE_KB__ KB), zero-compositor, zero-hook C++20 game recorder for **dual-AMD Windows 11 systems**—especially encoder-less RDNA 2 GPUs (**RX 6400 / RX 6500 XT**) paired with a Ryzen APU iGPU (developed & tested on **RX 6400 + Vega 8 / VCN 1.0**).
+
+          ### Quick Start (No Visual Studio / CMake Required)
+          1. Download and extract **`__ZIP__`**.
+          2. Run **`Probe_GPUs.bat`** once to verify dual-GPU detection and iGPU AMF hardware encoding.
+          3. Double-click any preset launcher (saves to `recordings\`, or set `setx DUALAMDREC_OUT "D:\Recordings"` to choose another drive):
+             - **`Record_1080p60_HEVC.bat`** — Daily driver (1080p60 HEVC Quality, CQP 20)
+             - **`Record_1080p60_Action_VBR.bat`** — Fast racing/action games (1080p60 HEVC Speed, 28 Mbps VBR / 42 Mbps peak + VBAQ)
+             - **`Record_1080p50_Action_VBR.bat`** — 100 Hz ÷ 2 sync for demanding games (1080p50 HEVC Speed, 28 Mbps VBR + VBAQ)
+             - **`Record_1080p60_Ultra.bat`** — Scenic / story games (1080p60 HEVC Quality, CQP 18)
+             - **`Record_1080p50_100HzSync.bat`** — 100 Hz ÷ 2 zero-judder scenic mode (1080p50 HEVC Quality, CQP 19)
+             - **`Record_720p60_HEVC.bat`** — Lowest overhead (720p60 HEVC Quality, 16-tap Lanczos2 GPU downscale)
+          4. Press **`F9`** in-game to toggle Start/Stop, and **`Ctrl+C`** (or close window) to cleanly finalize the `.mkv`.
+
+          ### Key Highlights in __TAG__
+          - **Zero-stall capture pipeline:** 6-slot non-blocking `D3D11_MAP_FLAG_DO_NOT_WAIT` staging FIFO with 1-in/1-out shock absorber + zero-GPU-work duplicate frame bypass.
+          - **Split AMD driver branch auto-loader:** Automatically resolves the iGPU's matching DriverStore `amfrtdrv64.dll` when RDNA 2 and Vega drivers run on separate branches.
+          - **Single-pass BT.709 HLSL compute shader:** Native 1:1 exact or 16-tap Lanczos2 downscale, Type-0 left-sited chroma, 4x4 Bayer dithering, and GPU hardware cursor overlay.
+          - **AVX2 non-temporal memory path:** `VMOVNTDQA` staging readback + `VMOVNTDQ` iGPU upload to keep the CPU L3 cache clear for game 1% lows.
+          - **Crash-safe Matroska (`.mkv`) + WASAPI loopback audio:** Dedicated async disk writer, 0.1 ms timestamp scale, HEVC Level 4.1 / 4.0 compliance, auto-finalize below 250 MB free disk space, and headset disconnect recovery.
+
+          ### Sample Live Telemetry (RX 6400 + Vega 8, 1080p50 Action VBR)
+          ```text
+          Cap FPS: 50.0 | Enc FPS: 50.0 | Dropped: 0 | Copy+Map: 0.57 ms | Output: 1174.96 MB
+          Video:   captured=16758 (50.0 fps), encoded=16758 (50.0 fps), dropped=0, PTS=20.000 ms (0 outliers)
+          ```
+
+          ### Checksums (SHA-256)
+          ```text
+          __ZIP_HASH__  __ZIP__
+          __EXE_HASH__  DualAMDRec.exe
+          ```
+          '@
+          $notes = $template.
+            Replace('__TAG__', $tag).
+            Replace('__EXE_KB__', "$exeKb").
+            Replace('__ZIP__', $zipName).
+            Replace('__ZIP_HASH__', $zipHash).
+            Replace('__EXE_HASH__', $exeHash)
+          Set-Content -Path (Join-Path $dist "release_notes.md") -Value $notes -Encoding utf8
+          Write-Host "Packaged: $zipPath"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $zipPath = "dist\DualAMDRec-$tag-win64.zip"
+          $sumPath = "dist\SHA256SUMS.txt"
+          $notes   = "dist\release_notes.md"
+
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zipPath $sumPath --clobber
+            gh release edit $tag --title "DualAMDRec $tag" --notes-file $notes
+          } else {
+            gh release create $tag $zipPath $sumPath --title "DualAMDRec $tag" --notes-file $notes
+          }
