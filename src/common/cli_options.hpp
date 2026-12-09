@@ -78,13 +78,13 @@ inline void PrintUsage(std::ostream& os = std::cout) {
        << "Usage: DualAMDRec [options]\n\n"
        << "Discovery & Diagnostics:\n"
        << "  --list-gpus              Enumerate DXGI adapters, outputs, and auto-selected GPUs\n"
-       << "  --probe                  Run explicit Vega 8 AMF encoder capability & init self-test\n"
+       << "  --probe                  Run encode GPU AMF capability & init self-test\n"
        << "  -h, --help               Show this help message\n\n"
        << "GPU Selection:\n"
        << "  --capture-gpu <idx>      Explicit DXGI adapter index for capture (default: primary output GPU)\n"
-       << "  --encode-gpu <idx>       Explicit DXGI adapter index for AMF encode (default: Vega 8 / secondary AMD)\n\n"
+       << "  --encode-gpu <idx>       Explicit DXGI adapter index for AMF encode (default: secondary AMD iGPU/GPU)\n\n"
        << "Video Options:\n"
-       << "  --codec <hevc|avc>       Hardware encoder codec (default: hevc; AV1 unsupported on VCN 1.0)\n"
+       << "  --codec <hevc|avc>       Hardware encoder codec (default: hevc)\n"
        << "  --preset <speed|balanced|quality>  AMF quality preset (default: quality)\n"
        << "  --filter <lanczos|bilinear>        Downscale filter on capture GPU (default: lanczos)\n"
        << "  --fps <n>                Target capture framerate 1..240 (default: 60)\n"
@@ -153,7 +153,7 @@ inline bool ParseCliOptions(int argc, char** argv, CliOptions& opts, std::string
             } else if (val == "avc" || val == "h264" || val == "264") {
                 opts.codec = VideoCodec::AVC;
             } else if (val == "av1") {
-                errorOut = "AV1 hardware encoding is not supported on Vega 8 (VCN 1.0). Use --codec hevc or --codec avc.";
+                errorOut = "AV1 hardware encoding is not supported in DualAMDRec. Use --codec hevc or --codec avc.";
                 return false;
             } else {
                 errorOut = "Unsupported codec '" + val + "'. Supported: hevc, avc.";

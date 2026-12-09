@@ -256,7 +256,7 @@ bool AmfRuntime::Initialize(
             Shutdown();
             return false;
         }
-        errorOut = "Standard amfrt64.dll did not expose encoder on Vega 8, and adapter-matched fallback failed: " +
+        errorOut = "Standard amfrt64.dll did not expose encoder on encode GPU, and adapter-matched fallback failed: " +
                    fallbackErr;
         return false;
     }

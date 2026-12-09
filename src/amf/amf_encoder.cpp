@@ -52,7 +52,7 @@ bool AmfEncoder::Initialize(
     PacketCallback onPacket,
     std::string& errorOut) {
     if (!amfRuntime.IsInitialized() || vegaDevice == nullptr || vegaContext == nullptr) {
-        errorOut = "AmfEncoder::Initialize requires initialized AmfRuntime and Vega 8 D3D11 device/context.";
+        errorOut = "AmfEncoder::Initialize requires initialized AmfRuntime and encode D3D11 device/context.";
         return false;
     }
     if (framePool == nullptr || frameQueue == nullptr || !onPacket) {
@@ -191,7 +191,7 @@ bool AmfEncoder::Initialize(
         } else if (config_.preset == QualityPreset::Quality) {
             amfPreset = AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY;
             if (config_.width >= 1920 && config_.fps >= 50) {
-                LogWarn("Vega 8 VCN 1.0 AVC 'quality' preset may cap around ~35 fps at 1080p; "
+                LogWarn("VCN 1.0 AVC 'quality' preset may cap around ~35 fps at 1080p; "
                         "use --preset balanced or --codec hevc for 0-drop 60 fps.");
             }
         }
@@ -364,7 +364,7 @@ bool AmfEncoder::UploadHostNv12ToSlot(
         D3D11_MAPPED_SUBRESOURCE mapped{};
         HRESULT hr = vegaContext_->Map(slot.stagingTex.Get(), 0, D3D11_MAP_WRITE, 0, &mapped);
         if (FAILED(hr)) {
-            errorOut = "Vega 8 staging NV12 Map(WRITE) failed: " + FormatHResult(hr);
+            errorOut = "Encode GPU staging NV12 Map(WRITE) failed: " + FormatHResult(hr);
             return false;
         }
 

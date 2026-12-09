@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(DualAMDRec
-    VERSION 2.0.0
+    VERSION 2.0.1
     DESCRIPTION "Lightweight zero-compositor, zero-hook dual-AMD Windows 11 game recorder"
     LANGUAGES CXX
 )

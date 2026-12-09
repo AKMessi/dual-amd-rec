@@ -235,7 +235,9 @@ int RunHardwareProbe(const dualamd::CliOptions& opts) {
     bool allOk = hevcRes.initSucceeded && hevcRes.surfaceAllocSucceeded &&
                  avcRes.initSucceeded && avcRes.surfaceAllocSucceeded;
     if (allOk) {
-        dualamd::LogInfo("Hardware probe PASSED: Vega 8 AMF HEVC & AVC hardware encoders initialized cleanly.");
+        dualamd::LogInfo("Hardware probe PASSED: " +
+                         dualamd::WideToUtf8(encodeBundle.info.description) +
+                         " AMF HEVC & AVC hardware encoders initialized cleanly.");
         return 0;
     }
 

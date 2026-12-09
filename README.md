@@ -51,7 +51,7 @@ On Windows 11, RX 6400 (RDNA 2, `32.0.x` driver branch) and Vega 8 (Polaris/Vega
 
 ## Quick Start (Ready to Record)
 
-**No Visual Studio or CMake needed:** grab the ready-to-run ~640 KB standalone binary + launchers from [**Releases (`DualAMDRec-v2.0.0-win64.zip`)**](https://github.com/AKMessi/dual-amd-rec/releases/latest), unzip anywhere, run `Probe_GPUs.bat` once, and double-click a recording preset.
+**No Visual Studio or CMake needed:** grab the ready-to-run ~640 KB standalone binary + launchers from [**Releases (latest `win64.zip`)**](https://github.com/AKMessi/dual-amd-rec/releases/latest), unzip anywhere, run `Probe_GPUs.bat` once, and double-click a recording preset.
 
 Pre-configured launchers save timestamped `.mkv` files into `recordings\` by default (set the `DUALAMDREC_OUT` environment variable, e.g. `setx DUALAMDREC_OUT "D:\Recordings"`, to redirect all launchers to another folder or drive):
 
@@ -174,6 +174,10 @@ Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder init
 - **Crash & Disk-Full Safe:** Matroska `.mkv` files open with an unknown-size EBML `Segment`, write via a dedicated async disk thread with a 512 KiB stdio buffer, flush completed keyframe-aligned `Cluster`s directly to disk, cleanly finalize even when the console window's `X` button is clicked, and automatically finalize before the output drive drops below 250 MB free so the seek index is never lost.
 - **Device-Switch & Resolution-Switch Resilient:** Automatically recovers from `DXGI_ERROR_ACCESS_LOST` (Alt-Tab / UAC / fullscreen transitions) and `AUDCLNT_E_DEVICE_INVALIDATED` (wireless headset sleep/disconnect or Windows audio output switch).
 - **Universal Hardware Playback:** Stamps exact ITU-T HEVC levels (`Level 4.1` for 1080p60, `Level 4.0` for 720p60) and ITU-R BT.709 Type-0 left-sited 4:2:0 chroma so phones, tablets, TVs, VLC, MPV, and editors hardware-decode cleanly with zero chroma shift.
+- **Need `.mp4` for Editing or Uploading?** DualAMDRec records to `.mkv` intentionally so a crash or power cut never corrupts your footage. To wrap any recording into `.mp4` with **zero video re-encoding** (~2 seconds via FFmpeg):
+  ```powershell
+  ffmpeg -i DualAMDRec_input.mkv -c:v copy -tag:v hvc1 -c:a aac -b:a 192k -movflags +faststart output.mp4
+  ```
 
 ## License
 

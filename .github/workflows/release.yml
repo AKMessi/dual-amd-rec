@@ -86,11 +86,17 @@ jobs:
           4. Press **`F9`** in-game to toggle Start/Stop, and **`Ctrl+C`** (or close window) to cleanly finalize the `.mkv`.
 
           ### Key Highlights in __TAG__
+          - **Dynamic dual-GPU metadata & detection:** Automatically detects your primary capture GPU (e.g., RX 6400 / RX 6500 XT) and secondary AMD iGPU/GPU, stamping the actual adapter names into MKV `WritingApp` metadata and CLI output.
           - **Zero-stall capture pipeline:** 6-slot non-blocking `D3D11_MAP_FLAG_DO_NOT_WAIT` staging FIFO with 1-in/1-out shock absorber + zero-GPU-work duplicate frame bypass.
           - **Split AMD driver branch auto-loader:** Automatically resolves the iGPU's matching DriverStore `amfrtdrv64.dll` when RDNA 2 and Vega drivers run on separate branches.
           - **Single-pass BT.709 HLSL compute shader:** Native 1:1 exact or 16-tap Lanczos2 downscale, Type-0 left-sited chroma, 4x4 Bayer dithering, and GPU hardware cursor overlay.
           - **AVX2 non-temporal memory path:** `VMOVNTDQA` staging readback + `VMOVNTDQ` iGPU upload to keep the CPU L3 cache clear for game 1% lows.
           - **Crash-safe Matroska (`.mkv`) + WASAPI loopback audio:** Dedicated async disk writer, 0.1 ms timestamp scale, HEVC Level 4.1 / 4.0 compliance, auto-finalize below 250 MB free disk space, and headset disconnect recovery.
+
+          > **Need `.mp4`?** DualAMDRec records to `.mkv` so crashes never corrupt footage. Lossless ~2s remux with FFmpeg:
+          > ```powershell
+          > ffmpeg -i input.mkv -c:v copy -tag:v hvc1 -c:a aac -b:a 192k -movflags +faststart output.mp4
+          > ```
 
           ### Sample Live Telemetry (RX 6400 + Vega 8, 1080p50 Action VBR)
           ```text

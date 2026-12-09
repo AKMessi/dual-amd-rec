@@ -194,6 +194,9 @@ bool RecordingSession::Start(
         mkvCfg.audioChannels = WasapiLoopbackCapture::kTargetChannels;
         mkvCfg.audioBitsPerSample = WasapiLoopbackCapture::kTargetBitsPerSample;
         mkvCfg.initialExtraData = encoder_->ExtraData();
+        mkvCfg.writingApp = "DualAMDRec 2.0.1 (" +
+                            WideToUtf8(captureDevice.info.description) + " DXGI + " +
+                            WideToUtf8(encodeDevice.info.description) + " AMF)";
 
         if (!mkvMuxer_->Open(mkvCfg, errorOut)) {
             if (audio_) {
@@ -318,7 +321,7 @@ void RecordingSession::PollTelemetry() {
             autoStopReason_ = "Disk write failed (drive full or I/O error) — finalizing cleanly to preserve footage.";
         } else if (encoder_ && encoder_->HasError()) {
             autoStopTriggered_ = true;
-            autoStopReason_ = "Vega 8 AMF encoder reported an error — finalizing recording cleanly.";
+            autoStopReason_ = "AMF hardware encoder reported an error — finalizing recording cleanly.";
         } else {
             uint64_t freeBytes = 0;
             if (QueryFreeDiskBytes(outputDirWide_, freeBytes)) {
@@ -342,7 +345,7 @@ bool RecordingSession::Stop(RecordingSummary& outSummary, std::string& errorOut)
 
     const double elapsed = ElapsedSeconds();
     std::cout << "\n";
-    LogInfo("Stopping recording and draining Vega 8 AMF encoder...");
+    LogInfo("Stopping recording and draining AMF hardware encoder...");
 
     // 1. Stop capture first (flushes remaining in-flight staging slots and closes SPSC queue)
     CaptureStatsSnapshot capStats{};

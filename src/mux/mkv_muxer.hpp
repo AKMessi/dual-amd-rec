@@ -29,6 +29,9 @@ struct MkvMuxerConfig {
 
     // Optional Annex-B ExtraData from AMF encoder Init(); live IDR parameter sets are preferred.
     std::vector<uint8_t> initialExtraData;
+
+    // Optional Matroska Info.WritingApp metadata (auto-populated with detected capture/encode GPUs).
+    std::string writingApp;
 };
 
 // Self-contained, crash-safe EBML/Matroska (.mkv) muxer with:

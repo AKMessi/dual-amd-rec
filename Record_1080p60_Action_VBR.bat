@@ -19,7 +19,7 @@ if not exist "%OUT_DIR%" (
 )
 pushd "%OUT_DIR%"
 echo Output folder: %CD%
-echo Mode: 1080p60 HEVC Fast-Action VBR 28 Mbps (Peak 42 Mbps) + VBAQ [speed preset - max 75fps Vega 8 headroom]
+echo Mode: 1080p60 HEVC Fast-Action VBR 28 Mbps (Peak 42 Mbps) + VBAQ [speed preset - max iGPU headroom]
 echo Controls: [F9] Toggle Start/Stop  ^|  [Ctrl+C] Clean Exit
 echo.
 "%EXE%" --codec hevc --fps 60 --bitrate 28000 --preset speed %*

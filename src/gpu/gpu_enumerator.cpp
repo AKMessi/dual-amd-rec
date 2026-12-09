@@ -217,9 +217,9 @@ bool GpuEnumerator::SelectGpus(
         }
         encIdx = *encodeOverride;
     } else {
-        // Priority 1: Adapter matching "Vega" in description
+        // Priority 1: Distinct AMD Vega iGPU adapter
         for (const auto& a : adapters) {
-            if (a.isVega) {
+            if (a.isVega && a.adapterIndex != *capIdx) {
                 encIdx = a.adapterIndex;
                 break;
             }
