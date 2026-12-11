@@ -299,9 +299,9 @@ bool MkvMuxer::WriteHeadersLocked(const std::vector<uint8_t>& codecPrivate) {
     infoOffset_ = static_cast<int64_t>(header.size());
     std::vector<uint8_t> infoBody;
     AppendUIntElement(infoBody, kIdTimestampScale, kTimestampScaleNs);
-    AppendStringElement(infoBody, kIdMuxingApp, "DualAMDRec 2.0.1");
+    AppendStringElement(infoBody, kIdMuxingApp, "DualAMDRec 2.1.0");
     const std::string writingApp =
-        config_.writingApp.empty() ? "DualAMDRec 2.0.1 (DXGI + AMF)" : config_.writingApp;
+        config_.writingApp.empty() ? "DualAMDRec 2.1.0 (DXGI + AMF)" : config_.writingApp;
     AppendStringElement(infoBody, kIdWritingApp, writingApp);
     const size_t durationFieldOffsetInInfo = infoBody.size();
     AppendFloat64Element(infoBody, kIdDuration, 0.0);

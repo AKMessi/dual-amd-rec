@@ -1,8 +1,8 @@
-# DualAMDRec v2.0
+# DualAMDRec v2.1
 
 Lightweight, zero-compositor, zero-hook Windows 11 x64 game recorder built in C++20 for dual-AMD systems—especially encoder-less RDNA 2 GPUs (**RX 6400 / RX 6500 XT**) paired with a Ryzen APU iGPU (developed & tested on **AMD Radeon RX 6400 + AMD Radeon Vega 8 / VCN 1.0**).
 
-## Architecture (v2.0 Extreme Smoothness & Quality Pipeline)
+## Architecture (v2.1 Extreme Smoothness, Dual-Container MKV & MP4 Pipeline)
 
 ```
 RX 6400 (Capture GPU, Primary Output)
@@ -31,11 +31,13 @@ Vega 8 iGPU (Encode GPU, VCN 1.0)
           │
           ├── + Dedicated WASAPI Loopback Thread (48 kHz 16-bit stereo PCM, 4-point Catmull-Rom cubic
           │     resampler, continuous sample-counted clock with 25 ms drift guard)
+          │     └── Built-in Windows Media Foundation AAC-LC Encoder (192 kbps stereo, used for MP4)
           ▼
-Self-Contained Crash-Safe Matroska (.mkv) Muxer (Dedicated Async Disk Writer Thread)
-  └── 0.1 ms (100 µs) TimestampScale, unknown-size Segment during capture, 512 KiB buffered async I/O,
-      per-keyframe flushed Clusters, ISO 14496-15 avcC/hvcC CodecPrivate, BT.709 Colour metadata,
-      SeekHead + Cues + Duration patched on clean stop
+Self-Contained Dual-Container Muxers (Dedicated Async Disk Writer Thread, 512 KiB Buffer)
+  ├── MKV (.mkv, default): Crash-safe Matroska (0.1 ms TimestampScale, unknown-size Segment, per-keyframe
+  │     flushed Clusters, lossless 48 kHz PCM audio, SeekHead + Cues + Duration patched on clean stop)
+  └── MP4 (.mp4, --format mp4): 64-bit ISO BMFF (>4 GB safe co64 + largesize mdat), universal hvc1/avc1 +
+        BT.709 nclx colr + pasp + 192 kbps AAC-LC (mp4a/esds) + edts/elst A/V sync — instant edit/share ready
 ```
 
 ### Split-Driver-Branch Dual-AMD Support
@@ -51,16 +53,25 @@ On Windows 11, RX 6400 (RDNA 2, `32.0.x` driver branch) and Vega 8 (Polaris/Vega
 
 ## Quick Start (Ready to Record)
 
-**No Visual Studio or CMake needed:** grab the ready-to-run ~640 KB standalone binary + launchers from [**Releases (latest `win64.zip`)**](https://github.com/AKMessi/dual-amd-rec/releases/latest), unzip anywhere, run `Probe_GPUs.bat` once, and double-click a recording preset.
+**No Visual Studio or CMake needed:** grab the ready-to-run ~700 KB standalone binary + launchers from [**Releases (latest `win64.zip`)**](https://github.com/AKMessi/dual-amd-rec/releases/latest), unzip anywhere, run `Probe_GPUs.bat` once, and double-click a recording preset.
 
-Pre-configured launchers save timestamped `.mkv` files into `recordings\` by default (set the `DUALAMDREC_OUT` environment variable, e.g. `setx DUALAMDREC_OUT "D:\Recordings"`, to redirect all launchers to another folder or drive):
+Pre-configured launchers save timestamped `.mkv` or `.mp4` files into `recordings\` by default (set the `DUALAMDREC_OUT` environment variable, e.g. `setx DUALAMDREC_OUT "D:\Recordings"`, to redirect all launchers to another folder or drive):
 
+**Crash-Safe MKV Launchers (Lossless 48 kHz PCM audio, power-cut resilient):**
 - Double-click **`Record_1080p60_HEVC.bat`** — **Daily Driver:** 1080p60 HEVC `quality` preset, CQP 20 (`I=18 / P=20`), Bayer dither, desktop audio (`F9` toggles start/stop, `Ctrl+C` cleanly finalizes).
-- Double-click **`Record_1080p60_Action_VBR.bat`** — **Fast-Action / Racing (Forza, Shooters):** 1080p60 HEVC `speed` preset (`75 fps` Vega 8 headroom), Peak-Constrained VBR `28 Mbps` (`peak 42 Mbps`) + **VBAQ** perceptual quality — prevents 100+ Mbps spikes from overloading Vega 8 VCN 1.0 during high-speed racing.
-- Double-click **`Record_1080p50_Action_VBR.bat`** — **100 Hz-Sync Fast-Action / Racing:** 1080p50 (`100 Hz ÷ 2`) HEVC `speed` preset, Peak-Constrained VBR `28 Mbps` (`peak 42 Mbps`) + **VBAQ** — cuts CPU/GPU/VCN load by 17% while staying locked 2:1 to a 100 Hz display.
-- Double-click **`Record_1080p60_Ultra.bat`** — **Maximum Visual Fidelity (Scenic / Story Games like RDR2):** 1080p60 HEVC `quality` preset, CQP 18 (`I=16 / P=18`) for archival/editing footage.
-- Double-click **`Record_1080p50_100HzSync.bat`** — **Zero-Judder 100 Hz Monitor Mode (Scenic):** 1080p50 HEVC `quality` preset, CQP 19 (`I=17 / P=19`) — exact `100 Hz ÷ 2` integer divisor for zero 3:2 pulldown stutter on a 100 Hz display.
-- Double-click **`Record_720p60_HEVC.bat`** — **Lowest Overhead:** 720p60 HEVC `quality` preset, CQP 20 with **16-tap Lanczos2** on-GPU sharpening downscale (minimum PCIe + RAM bandwidth).
+- Double-click **`Record_1080p60_Action_VBR.bat`** — **Fast-Action / Racing (Forza, Shooters):** 1080p60 HEVC `speed` preset, Peak-Constrained VBR `28 Mbps` (`peak 42 Mbps`) + **VBAQ** perceptual quality.
+- Double-click **`Record_1080p50_Action_VBR.bat`** — **100 Hz-Sync Fast-Action / Racing:** 1080p50 (`100 Hz ÷ 2`) HEVC `speed` preset, VBR `28 Mbps` + **VBAQ** — cuts CPU/GPU/VCN load by 17% while staying locked 2:1 to a 100 Hz display.
+- Double-click **`Record_1080p60_Ultra.bat`** — **Maximum Visual Fidelity (Scenic / Story Games like RDR2):** 1080p60 HEVC `quality` preset, CQP 18 (`I=16 / P=18`).
+- Double-click **`Record_1080p50_100HzSync.bat`** — **Zero-Judder 100 Hz Monitor Mode (Scenic):** 1080p50 HEVC `quality` preset, CQP 19 (`I=17 / P=19`).
+- Double-click **`Record_720p60_HEVC.bat`** — **Lowest Overhead:** 720p60 HEVC `quality` preset, CQP 20 with **16-tap Lanczos2** on-GPU sharpening downscale.
+
+**Direct MP4 Launchers (`hvc1` + 192 kbps AAC-LC, instant Discord / mobile / Premiere / CapCut ready):**
+- Double-click **`Record_1080p60_HEVC_MP4.bat`** — **Daily Driver MP4:** 1080p60 HEVC `quality`, CQP 20 + 192 kbps AAC-LC.
+- Double-click **`Record_1080p60_Action_VBR_MP4.bat`** — **Fast-Action / Racing MP4:** 1080p60 HEVC `speed`, 28 Mbps VBR + VBAQ + 192 kbps AAC-LC.
+- Double-click **`Record_1080p50_Action_VBR_MP4.bat`** — **100 Hz-Sync Fast-Action MP4:** 1080p50 HEVC `speed`, 28 Mbps VBR + VBAQ + 192 kbps AAC-LC.
+- *(Tip: Any MKV launcher also accepts `--format mp4`, and passing `-o clip.mp4` auto-selects MP4!)*
+
+**Diagnostics:**
 - Double-click **`Probe_GPUs.bat`** — Verifies capture GPU + iGPU AMF encoders.
 
 > **100 Hz FreeSync Smoothness Tip:** On 100 Hz FreeSync displays (50–100 Hz), for butter-smooth recordings either cap the game at **60 fps** (so FreeSync drops the display to 60 Hz for an exact 1:1 lock) or cap at **50 fps** and use **`Record_1080p50_Action_VBR.bat`** / **`Record_1080p50_100HzSync.bat`** (exact 2:1 integer lock with 100 Hz).
@@ -131,7 +142,14 @@ Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder init
 .\build\bin\DualAMDRec.exe --codec hevc --fps 60 --bitrate 20000 --preset quality
 ```
 
-### Raw Elementary Video Stream Only (No Audio / No MKV Container)
+### 1080p60 Direct MP4 (Instant Share / Edit — HEVC `hvc1` + 192 kbps AAC-LC)
+```powershell
+.\build\bin\DualAMDRec.exe --format mp4 --codec hevc --fps 60 --qp 20 --preset quality
+# Or simply pass an .mp4 filename (auto-detects MP4):
+.\build\bin\DualAMDRec.exe --codec avc --fps 60 --qp 19 -o gameplay.mp4
+```
+
+### Raw Elementary Video Stream Only (No Audio / No Container)
 ```powershell
 .\build\bin\DualAMDRec.exe --raw-only --codec hevc --fps 60 --qp 20 -o capture.h265
 ```
@@ -160,8 +178,9 @@ Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder init
 | `--filter <lanczos\|bilinear>` | `lanczos` | Downscale filter when output resolution differs from capture resolution |
 | `--qp <0..51>` | `20` | Constant QP value (`I = qp-2`, `P = qp`; default rate control) |
 | `--bitrate <kbps>` | off (CQP) | Switch to Peak-Constrained VBR (`peak = 1.5x target`, VBAQ enabled) |
-| `-o, --output <path>` | timestamped `.mkv` | Explicit output file path |
-| `--raw-only` | off | Write raw Annex-B `.h265`/`.h264` elementary stream without MKV or audio |
+| `--format <mkv\|mp4>` | `mkv` (auto from `-o .mp4`) | Container format: crash-safe `.mkv` (PCM audio) or universal 64-bit `.mp4` (`hvc1`/`avc1` + 192 kbps AAC-LC) |
+| `-o, --output <path>` | timestamped `.mkv`/`.mp4` | Explicit output file path (ending in `.mp4` automatically selects MP4) |
+| `--raw-only` | off | Write raw Annex-B `.h265`/`.h264` elementary stream without container or audio |
 | `--no-audio` | off | Disable WASAPI desktop audio loopback |
 | `--no-cursor` | off | Hide GPU hardware mouse cursor overlay |
 | `--no-dither` | off | Disable 4x4 ordered Bayer luma dithering |
@@ -174,10 +193,7 @@ Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder init
 - **Crash & Disk-Full Safe:** Matroska `.mkv` files open with an unknown-size EBML `Segment`, write via a dedicated async disk thread with a 512 KiB stdio buffer, flush completed keyframe-aligned `Cluster`s directly to disk, cleanly finalize even when the console window's `X` button is clicked, and automatically finalize before the output drive drops below 250 MB free so the seek index is never lost.
 - **Device-Switch & Resolution-Switch Resilient:** Automatically recovers from `DXGI_ERROR_ACCESS_LOST` (Alt-Tab / UAC / fullscreen transitions) and `AUDCLNT_E_DEVICE_INVALIDATED` (wireless headset sleep/disconnect or Windows audio output switch).
 - **Universal Hardware Playback:** Stamps exact ITU-T HEVC levels (`Level 4.1` for 1080p60, `Level 4.0` for 720p60) and ITU-R BT.709 Type-0 left-sited 4:2:0 chroma so phones, tablets, TVs, VLC, MPV, and editors hardware-decode cleanly with zero chroma shift.
-- **Need `.mp4` for Editing or Uploading?** DualAMDRec records to `.mkv` intentionally so a crash or power cut never corrupts your footage. To wrap any recording into `.mp4` with **zero video re-encoding** (~2 seconds via FFmpeg):
-  ```powershell
-  ffmpeg -i DualAMDRec_input.mkv -c:v copy -tag:v hvc1 -c:a aac -b:a 192k -movflags +faststart output.mp4
-  ```
+- **MKV vs MP4:** Choose **`.mkv`** (default) for long sessions where crash/power-cut resilience and lossless PCM audio matter most, or **`.mp4`** (`--format mp4` / `Record_*_MP4.bat` / `-o file.mp4`) for instant playback and drag-and-drop editing/sharing with zero remuxing. Both containers auto-finalize cleanly on `F9`, `Ctrl+C`, window `X`, and `< 250 MB` free disk space. (If you ever want to remux an existing `.mkv` to `.mp4` losslessly: `ffmpeg -i input.mkv -c:v copy -tag:v hvc1 -c:a aac -b:a 192k -movflags +faststart output.mp4`.)
 
 ## License
 

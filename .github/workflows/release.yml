@@ -77,26 +77,27 @@ jobs:
           1. Download and extract **`__ZIP__`**.
           2. Run **`Probe_GPUs.bat`** once to verify dual-GPU detection and iGPU AMF hardware encoding.
           3. Double-click any preset launcher (saves to `recordings\`, or set `setx DUALAMDREC_OUT "D:\Recordings"` to choose another drive):
-             - **`Record_1080p60_HEVC.bat`** — Daily driver (1080p60 HEVC Quality, CQP 20)
-             - **`Record_1080p60_Action_VBR.bat`** — Fast racing/action games (1080p60 HEVC Speed, 28 Mbps VBR / 42 Mbps peak + VBAQ)
-             - **`Record_1080p50_Action_VBR.bat`** — 100 Hz ÷ 2 sync for demanding games (1080p50 HEVC Speed, 28 Mbps VBR + VBAQ)
-             - **`Record_1080p60_Ultra.bat`** — Scenic / story games (1080p60 HEVC Quality, CQP 18)
-             - **`Record_1080p50_100HzSync.bat`** — 100 Hz ÷ 2 zero-judder scenic mode (1080p50 HEVC Quality, CQP 19)
-             - **`Record_720p60_HEVC.bat`** — Lowest overhead (720p60 HEVC Quality, 16-tap Lanczos2 GPU downscale)
-          4. Press **`F9`** in-game to toggle Start/Stop, and **`Ctrl+C`** (or close window) to cleanly finalize the `.mkv`.
+             - **Direct MP4 (`hvc1` + 192 kbps AAC-LC — instant Discord / mobile / editor ready):**
+               - **`Record_1080p60_HEVC_MP4.bat`** — Daily driver MP4 (1080p60 HEVC Quality, CQP 20)
+               - **`Record_1080p60_Action_VBR_MP4.bat`** — Fast racing/action MP4 (1080p60 HEVC Speed, 28 Mbps VBR + VBAQ)
+               - **`Record_1080p50_Action_VBR_MP4.bat`** — 100 Hz ÷ 2 fast-action MP4 (1080p50 HEVC Speed, 28 Mbps VBR + VBAQ)
+             - **Crash-Safe MKV (lossless 48 kHz PCM audio, power-cut resilient):**
+               - **`Record_1080p60_HEVC.bat`** — Daily driver MKV (1080p60 HEVC Quality, CQP 20)
+               - **`Record_1080p60_Action_VBR.bat`** — Fast racing/action MKV (1080p60 HEVC Speed, 28 Mbps VBR + VBAQ)
+               - **`Record_1080p50_Action_VBR.bat`** — 100 Hz ÷ 2 fast-action MKV (1080p50 HEVC Speed, 28 Mbps VBR + VBAQ)
+               - **`Record_1080p60_Ultra.bat`** — Scenic / story games MKV (1080p60 HEVC Quality, CQP 18)
+               - **`Record_1080p50_100HzSync.bat`** — 100 Hz ÷ 2 zero-judder scenic MKV (1080p50 HEVC Quality, CQP 19)
+               - **`Record_720p60_HEVC.bat`** — Lowest overhead MKV (720p60 HEVC Quality, 16-tap Lanczos2 GPU downscale)
+          4. Press **`F9`** in-game to toggle Start/Stop, and **`Ctrl+C`** (or close window) to cleanly finalize.
 
           ### Key Highlights in __TAG__
-          - **Dynamic dual-GPU metadata & detection:** Automatically detects your primary capture GPU (e.g., RX 6400 / RX 6500 XT) and secondary AMD iGPU/GPU, stamping the actual adapter names into MKV `WritingApp` metadata and CLI output.
+          - **Native MP4 Recording alongside MKV (`--format mp4` or `-o file.mp4`):** Self-contained 64-bit ISO BMFF MP4 muxer (`>4 GB` safe `co64` + 64-bit `mdat`, `hvc1`/`avc1`, BT.709 `nclx` color, `edts`/`elst` A/V sync) paired with Windows' built-in zero-dependency Media Foundation **192 kbps AAC-LC** encoder (`CLSID_AACMFTEncoder`).
+          - **Dynamic dual-GPU metadata & detection:** Automatically detects your primary capture GPU (e.g., RX 6400 / RX 6500 XT) and secondary AMD iGPU/GPU, stamping the actual adapter names into both MP4 (`©too`) and MKV (`WritingApp`) metadata.
           - **Zero-stall capture pipeline:** 6-slot non-blocking `D3D11_MAP_FLAG_DO_NOT_WAIT` staging FIFO with 1-in/1-out shock absorber + zero-GPU-work duplicate frame bypass.
           - **Split AMD driver branch auto-loader:** Automatically resolves the iGPU's matching DriverStore `amfrtdrv64.dll` when RDNA 2 and Vega drivers run on separate branches.
           - **Single-pass BT.709 HLSL compute shader:** Native 1:1 exact or 16-tap Lanczos2 downscale, Type-0 left-sited chroma, 4x4 Bayer dithering, and GPU hardware cursor overlay.
           - **AVX2 non-temporal memory path:** `VMOVNTDQA` staging readback + `VMOVNTDQ` iGPU upload to keep the CPU L3 cache clear for game 1% lows.
-          - **Crash-safe Matroska (`.mkv`) + WASAPI loopback audio:** Dedicated async disk writer, 0.1 ms timestamp scale, HEVC Level 4.1 / 4.0 compliance, auto-finalize below 250 MB free disk space, and headset disconnect recovery.
-
-          > **Need `.mp4`?** DualAMDRec records to `.mkv` so crashes never corrupt footage. Lossless ~2s remux with FFmpeg:
-          > ```powershell
-          > ffmpeg -i input.mkv -c:v copy -tag:v hvc1 -c:a aac -b:a 192k -movflags +faststart output.mp4
-          > ```
+          - **Crash-safe MKV & clean auto-finalize:** Dedicated async disk writer (`512 KiB` buffer), HEVC Level 4.1 / 4.0 compliance, clean finalize on `F9` / `Ctrl+C` / window `X` / `< 250 MB` free disk space, and automatic audio headset disconnect recovery.
 
           ### Sample Live Telemetry (RX 6400 + Vega 8, 1080p50 Action VBR)
           ```text

@@ -73,7 +73,7 @@ std::string DefaultExtension(const dualamd::CliOptions& opts) {
     if (opts.rawOnly) {
         return opts.codec == dualamd::VideoCodec::HEVC ? ".h265" : ".h264";
     }
-    return ".mkv";
+    return dualamd::ResolveOutputFormat(opts) == dualamd::OutputFormat::Mp4 ? ".mp4" : ".mkv";
 }
 
 std::string MakeOutputPath(const dualamd::CliOptions& opts, uint32_t takeNumber) {

@@ -2,6 +2,7 @@
 
 #include "amf/amf_encoder.hpp"
 #include "amf/amf_runtime.hpp"
+#include "audio/aac_encoder.hpp"
 #include "audio/wasapi_capture.hpp"
 #include "capture/desktop_capture.hpp"
 #include "common/cli_options.hpp"
@@ -9,6 +10,7 @@
 #include "common/timer.hpp"
 #include "gpu/gpu_enumerator.hpp"
 #include "mux/mkv_muxer.hpp"
+#include "mux/mp4_muxer.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -61,6 +63,7 @@ public:
 private:
     bool running_ = false;
     bool rawOnly_ = false;
+    bool useMp4_ = false;
     bool audioActive_ = false;
     VideoCodec codec_ = VideoCodec::HEVC;
     std::string outputPath_;
@@ -81,7 +84,9 @@ private:
     std::unique_ptr<DesktopCapture> capture_;
     std::unique_ptr<AmfEncoder> encoder_;
     std::unique_ptr<WasapiLoopbackCapture> audio_;
+    std::unique_ptr<AacEncoder> aacEncoder_;
     std::unique_ptr<MkvMuxer> mkvMuxer_;
+    std::unique_ptr<Mp4Muxer> mp4Muxer_;
 
     FILE* rawFile_ = nullptr;
     bool rawWroteInitialHeaders_ = false;

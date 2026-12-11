@@ -49,6 +49,7 @@ bool RecordingSession::Start(
     }
 
     rawOnly_ = opts.rawOnly;
+    useMp4_ = !opts.rawOnly && (ResolveOutputFormat(opts) == OutputFormat::Mp4);
     codec_ = opts.codec;
     outputPath_ = outputFilePath;
     {
@@ -129,6 +130,8 @@ bool RecordingSession::Start(
                     rawWriteFailed_.store(true, std::memory_order_release);
                 }
             }
+        } else if (mp4Muxer_) {
+            mp4Muxer_->WriteVideoPacket(pkt.data.data(), pkt.data.size(), pkt.pts100ns, pkt.isKeyFrame);
         } else if (mkvMuxer_) {
             mkvMuxer_->WriteVideoPacket(pkt.data.data(), pkt.data.size(), pkt.pts100ns, pkt.isKeyFrame);
         }
@@ -152,7 +155,11 @@ bool RecordingSession::Start(
     sessionStart100ns_ = clock_.Now100ns();
     lastTelemetry100ns_ = sessionStart100ns_;
 
-    // 3. Open output container (raw Annex-B stream OR crash-safe Matroska .mkv)
+    // 3. Open output container (raw Annex-B stream, MP4 + AAC-LC, OR crash-safe Matroska .mkv)
+    const std::string writingApp = "DualAMDRec 2.1.0 (" +
+                                   WideToUtf8(captureDevice.info.description) + " DXGI + " +
+                                   WideToUtf8(encodeDevice.info.description) + " AMF)";
+
     if (rawOnly_) {
         const std::wstring wideOut = Utf8ToWide(outputPath_);
         if (_wfopen_s(&rawFile_, wideOut.c_str(), L"wb") != 0 || rawFile_ == nullptr) {
@@ -162,6 +169,69 @@ bool RecordingSession::Start(
             return false;
         }
         setvbuf(rawFile_, nullptr, _IOFBF, 256 * 1024);
+    } else if (useMp4_) {
+        bool wantAudio = !opts.noAudio;
+        if (wantAudio) {
+            aacEncoder_ = std::make_unique<AacEncoder>();
+            std::string aacErr;
+            if (!aacEncoder_->Initialize(AacEncoder::kDefaultBitrateBps, aacErr)) {
+                LogWarn("Windows AAC-LC encoder unavailable (" + aacErr + "); continuing MP4 video-only.");
+                aacEncoder_.reset();
+                wantAudio = false;
+            }
+        }
+
+        mp4Muxer_ = std::make_unique<Mp4Muxer>();
+        Mp4MuxerConfig mp4Cfg{};
+        mp4Cfg.filePath = outputPath_;
+        mp4Cfg.codec = opts.codec;
+        mp4Cfg.width = outW;
+        mp4Cfg.height = outH;
+        mp4Cfg.fps = opts.fps;
+        mp4Cfg.hasAudio = wantAudio;
+        mp4Cfg.audioSampleRate = AacEncoder::kSampleRate;
+        mp4Cfg.audioChannels = AacEncoder::kChannels;
+        mp4Cfg.audioBitrateBps = aacEncoder_ ? aacEncoder_->BitrateBps() : AacEncoder::kDefaultBitrateBps;
+        if (aacEncoder_) {
+            mp4Cfg.audioSpecificConfig = aacEncoder_->AudioSpecificConfig();
+        }
+        mp4Cfg.initialExtraData = encoder_->ExtraData();
+        mp4Cfg.writingApp = writingApp;
+
+        if (!mp4Muxer_->Open(mp4Cfg, errorOut)) {
+            if (aacEncoder_) { aacEncoder_->Shutdown(); aacEncoder_.reset(); }
+            mp4Muxer_.reset();
+            encoder_.reset();
+            capture_.reset();
+            return false;
+        }
+
+        if (wantAudio && aacEncoder_) {
+            audio_ = std::make_unique<WasapiLoopbackCapture>();
+            std::string audioErr;
+            auto onAudioPacket = [this](const uint8_t* pcm, size_t bytes, int64_t pts100ns) {
+                if (aacEncoder_ && mp4Muxer_) {
+                    aacEncoder_->EncodePcm(
+                        pcm,
+                        bytes,
+                        pts100ns,
+                        [this](const uint8_t* aac, size_t aacBytes, int64_t aacPts100ns) {
+                            if (mp4Muxer_) {
+                                mp4Muxer_->WriteAudioPacket(aac, aacBytes, aacPts100ns);
+                            }
+                        });
+                }
+            };
+            if (audio_->Start(sessionStart100ns_, std::move(onAudioPacket), audioErr)) {
+                audioActive_ = true;
+            } else {
+                LogWarn("WASAPI loopback unavailable (" + audioErr + "); continuing MP4 video-only.");
+                audio_.reset();
+                aacEncoder_->Shutdown();
+                aacEncoder_.reset();
+                audioActive_ = false;
+            }
+        }
     } else {
         // Start WASAPI loopback capture (if enabled) before finalizing track layout in MKV headers.
         bool wantAudio = !opts.noAudio;
@@ -194,9 +264,7 @@ bool RecordingSession::Start(
         mkvCfg.audioChannels = WasapiLoopbackCapture::kTargetChannels;
         mkvCfg.audioBitsPerSample = WasapiLoopbackCapture::kTargetBitsPerSample;
         mkvCfg.initialExtraData = encoder_->ExtraData();
-        mkvCfg.writingApp = "DualAMDRec 2.0.1 (" +
-                            WideToUtf8(captureDevice.info.description) + " DXGI + " +
-                            WideToUtf8(encodeDevice.info.description) + " AMF)";
+        mkvCfg.writingApp = writingApp;
 
         if (!mkvMuxer_->Open(mkvCfg, errorOut)) {
             if (audio_) {
@@ -210,9 +278,11 @@ bool RecordingSession::Start(
         }
     }
 
-    // 4. Launch async encode threads, then start paced capture on RX 6400
+    // 4. Launch async encode threads, then start paced capture on capture GPU
     if (!encoder_->Start(errorOut)) {
         if (audio_) { audio_->Stop(); audio_.reset(); }
+        if (aacEncoder_) { aacEncoder_->Shutdown(); aacEncoder_.reset(); }
+        if (mp4Muxer_) { std::string ig; mp4Muxer_->Finalize(ig); mp4Muxer_.reset(); }
         if (mkvMuxer_) { std::string ig; mkvMuxer_->Finalize(ig); mkvMuxer_.reset(); }
         if (rawFile_ != nullptr) { std::fclose(rawFile_); rawFile_ = nullptr; }
         encoder_.reset();
@@ -223,6 +293,8 @@ bool RecordingSession::Start(
     if (!capture_->Start(sessionStart100ns_, errorOut)) {
         encoder_->WaitAndShutdown();
         if (audio_) { audio_->Stop(); audio_.reset(); }
+        if (aacEncoder_) { aacEncoder_->Shutdown(); aacEncoder_.reset(); }
+        if (mp4Muxer_) { std::string ig; mp4Muxer_->Finalize(ig); mp4Muxer_.reset(); }
         if (mkvMuxer_) { std::string ig; mkvMuxer_->Finalize(ig); mkvMuxer_.reset(); }
         if (rawFile_ != nullptr) { std::fclose(rawFile_); rawFile_ = nullptr; }
         encoder_.reset();
@@ -250,10 +322,13 @@ bool RecordingSession::Start(
         banner << "CQP " << opts.qp << " (I=" << std::max<int32_t>(0, opts.qp - 2) << "/P=" << opts.qp << ", 2-ref)";
     }
     banner << " (" << WideToUtf8(encodeDevice.info.description) << ")\n"
+           << "  Format:  " << (rawOnly_ ? "Raw Annex-B" : (useMp4_ ? "MP4 (ISO BMFF 64-bit, hvc1/avc1 + AAC-LC)" : "MKV (Crash-Safe Matroska, 0.1ms)")) << "\n"
            << "  Audio:   "
            << (rawOnly_ ? "disabled (--raw-only)"
                         : (audioActive_
-                               ? ("WASAPI Loopback 48kHz 16-bit Stereo [" + audio_->DeviceName() + "]")
+                               ? ((useMp4_ ? "WASAPI Loopback 48kHz 192kbps AAC-LC Stereo ["
+                                           : "WASAPI Loopback 48kHz 16-bit PCM Stereo [") +
+                                  audio_->DeviceName() + "]")
                                : "disabled"));
     if (hasDiskInfo) {
         const double freeGb = static_cast<double>(initialFreeBytes) / (1024.0 * 1024.0 * 1024.0);
@@ -299,7 +374,8 @@ void RecordingSession::PollTelemetry() {
     const double encFps = static_cast<double>(encStats.encodedFrames - prevEncFrames_) / dtSec;
     const uint64_t outBytes = rawOnly_
         ? rawBytesWritten_.load(std::memory_order_relaxed)
-        : (mkvMuxer_ ? mkvMuxer_->BytesWritten() : 0);
+        : (mp4Muxer_ ? mp4Muxer_->BytesWritten()
+                     : (mkvMuxer_ ? mkvMuxer_->BytesWritten() : 0));
     const double outMb = static_cast<double>(outBytes) / (1024.0 * 1024.0);
 
     std::ostringstream line;
@@ -316,7 +392,9 @@ void RecordingSession::PollTelemetry() {
 
     // Live health & low-disk-space protection so recordings always finalize with a valid seek index.
     if (!autoStopTriggered_) {
-        if ((mkvMuxer_ && mkvMuxer_->HasWriteError()) || rawWriteFailed_.load(std::memory_order_acquire)) {
+        if ((mp4Muxer_ && mp4Muxer_->HasWriteError()) ||
+            (mkvMuxer_ && mkvMuxer_->HasWriteError()) ||
+            rawWriteFailed_.load(std::memory_order_acquire)) {
             autoStopTriggered_ = true;
             autoStopReason_ = "Disk write failed (drive full or I/O error) — finalizing cleanly to preserve footage.";
         } else if (encoder_ && encoder_->HasError()) {
@@ -327,7 +405,7 @@ void RecordingSession::PollTelemetry() {
             if (QueryFreeDiskBytes(outputDirWide_, freeBytes)) {
                 if (freeBytes < kAutoStopMinFreeBytes) {
                     autoStopTriggered_ = true;
-                    autoStopReason_ = "Output drive reached < 250 MB free — auto-stopping cleanly so MKV seek index is saved.";
+                    autoStopReason_ = "Output drive reached < 250 MB free — auto-stopping cleanly so container index is saved.";
                 } else if (!lowSpaceWarned_ && freeBytes < kWarnLowFreeBytes) {
                     lowSpaceWarned_ = true;
                     std::cout << "\n";
@@ -361,12 +439,23 @@ bool RecordingSession::Stop(RecordingSummary& outSummary, std::string& errorOut)
         encStats = encoder_->GetStats();
     }
 
-    // 3. Stop WASAPI loopback capture
+    // 3. Stop WASAPI loopback capture and drain AAC encoder (if MP4)
     uint64_t audioFrames = 0;
     if (audio_) {
         audio_->Stop();
         audioFrames = audio_->CapturedFrames();
         audio_.reset();
+    }
+    if (aacEncoder_) {
+        if (mp4Muxer_) {
+            aacEncoder_->Flush([this](const uint8_t* aac, size_t aacBytes, int64_t aacPts100ns) {
+                if (mp4Muxer_) {
+                    mp4Muxer_->WriteAudioPacket(aac, aacBytes, aacPts100ns);
+                }
+            });
+        }
+        aacEncoder_->Shutdown();
+        aacEncoder_.reset();
     }
 
     // 4. Finalize output file
@@ -379,6 +468,10 @@ bool RecordingSession::Stop(RecordingSummary& outSummary, std::string& errorOut)
             rawFile_ = nullptr;
         }
         finalBytes = rawBytesWritten_.load(std::memory_order_relaxed);
+    } else if (mp4Muxer_) {
+        ok = mp4Muxer_->Finalize(errorOut);
+        finalBytes = mp4Muxer_->BytesWritten();
+        mp4Muxer_.reset();
     } else if (mkvMuxer_) {
         ok = mkvMuxer_->Finalize(errorOut);
         finalBytes = mkvMuxer_->BytesWritten();

@@ -25,6 +25,12 @@ enum class ScaleFilter {
     Bilinear,
 };
 
+enum class OutputFormat {
+    Auto,
+    Mkv,
+    Mp4,
+};
+
 struct CliOptions {
     bool showHelp = false;
     bool listGpus = false;
@@ -47,6 +53,7 @@ struct CliOptions {
 
     bool captureCursor = true;
     bool enableDither = true;
+    OutputFormat outputFormat = OutputFormat::Auto;
     bool rawOnly = false;
     bool noAudio = false;
     bool waitHotkey = false;
@@ -73,6 +80,29 @@ inline const char* FilterName(ScaleFilter filter) {
     return filter == ScaleFilter::Lanczos ? "lanczos" : "bilinear";
 }
 
+inline OutputFormat ResolveOutputFormat(const CliOptions& opts) {
+    if (opts.outputFormat == OutputFormat::Mp4) {
+        return OutputFormat::Mp4;
+    }
+    if (opts.outputFormat == OutputFormat::Mkv) {
+        return OutputFormat::Mkv;
+    }
+    if (opts.outputPath.size() >= 4) {
+        std::string tail = opts.outputPath.substr(opts.outputPath.size() - 4);
+        std::transform(tail.begin(), tail.end(), tail.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        if (tail == ".mp4") {
+            return OutputFormat::Mp4;
+        }
+    }
+    return OutputFormat::Mkv;
+}
+
+inline const char* FormatName(OutputFormat fmt) {
+    return fmt == OutputFormat::Mp4 ? "mp4" : "mkv";
+}
+
 inline void PrintUsage(std::ostream& os = std::cout) {
     os << "DualAMDRec - Zero-Compositor, Zero-Hook Dual-AMD Windows 11 Game Recorder\n"
        << "Usage: DualAMDRec [options]\n\n"
@@ -95,8 +125,9 @@ inline void PrintUsage(std::ostream& os = std::cout) {
        << "  --no-cursor              Disable GPU hardware mouse cursor compositing\n"
        << "  --no-dither              Disable sub-LSB ordered Bayer dithering on Y luma plane\n\n"
        << "Output & Controls:\n"
-       << "  -o, --output <path>      Output file path (default: auto timestamped .mkv or .h265/.h264)\n"
-       << "  --raw-only               Write raw Annex-B elementary stream (.h265/.h264) without MKV/audio\n"
+       << "  --format <mkv|mp4>       Container format (default: mkv, or auto from -o .mp4; mp4 uses AAC-LC audio)\n"
+       << "  -o, --output <path>      Output file path (default: auto timestamped .mkv/.mp4 or .h265/.h264)\n"
+       << "  --raw-only               Write raw Annex-B elementary stream (.h265/.h264) without container/audio\n"
        << "  --no-audio               Disable WASAPI desktop audio loopback capture\n"
        << "  --wait-hotkey            Wait for F9 hotkey before starting the first recording\n"
        << "  --duration <sec>         Automatically stop after N seconds (0 = until F9 or Ctrl+C)\n"
@@ -226,6 +257,20 @@ inline bool ParseCliOptions(int argc, char** argv, CliOptions& opts, std::string
                 return false;
             }
             opts.bitrateKbps = v;
+        } else if (arg == "--format") {
+            if (i + 1 >= argc) {
+                errorOut = "Missing value for --format";
+                return false;
+            }
+            std::string val = toLower(argv[++i]);
+            if (val == "mkv" || val == "matroska") {
+                opts.outputFormat = OutputFormat::Mkv;
+            } else if (val == "mp4") {
+                opts.outputFormat = OutputFormat::Mp4;
+            } else {
+                errorOut = "Unsupported format '" + val + "'. Supported: mkv, mp4.";
+                return false;
+            }
         } else if (arg == "-o" || arg == "--output") {
             if (i + 1 >= argc) {
                 errorOut = "Missing value for --output";
