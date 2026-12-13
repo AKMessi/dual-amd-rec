@@ -1,8 +1,8 @@
-# DualAMDRec v2.1
+# DualAMDRec v2.2
 
 Lightweight, zero-compositor, zero-hook Windows 11 x64 game recorder built in C++20 for dual-AMD systems—especially encoder-less RDNA 2 GPUs (**RX 6400 / RX 6500 XT**) paired with a Ryzen APU iGPU (developed & tested on **AMD Radeon RX 6400 + AMD Radeon Vega 8 / VCN 1.0**).
 
-## Architecture (v2.1 Extreme Smoothness, Dual-Container MKV & MP4 Pipeline)
+## Architecture (v2.2 Hardware-Aware Multi-Resolution MKV & MP4 Pipeline)
 
 ```
 RX 6400 (Capture GPU, Primary Output)
@@ -53,26 +53,37 @@ On Windows 11, RX 6400 (RDNA 2, `32.0.x` driver branch) and Vega 8 (Polaris/Vega
 
 ## Quick Start (Ready to Record)
 
-**No Visual Studio or CMake needed:** grab the ready-to-run ~700 KB standalone binary + launchers from [**Releases (latest `win64.zip`)**](https://github.com/AKMessi/dual-amd-rec/releases/latest), unzip anywhere, run `Probe_GPUs.bat` once, and double-click a recording preset.
+**No Visual Studio or CMake needed:** grab the ready-to-run ~700 KB standalone binary + launchers from [**Releases (latest `win64.zip`)**](https://github.com/AKMessi/dual-amd-rec/releases/latest), unzip anywhere, and double-click **`Start_DualAMDRec.bat`**.
 
+### Recommended: Smart Hardware-Aware Launcher (`Start_DualAMDRec.bat`)
+Double-click **`Start_DualAMDRec.bat`** to auto-detect your active physical display resolution/refresh rate (DPI-aware, immune to Windows scaling) and your iGPU's AMF hardware encoder caps, showing **only the presets your system supports**:
+- **Always available (`>= 720p`):** `720p60` (Lanczos2)
+- **Available on `1080p+` displays:** `1080p30`, `1080p50` (`100 Hz ÷ 2`), `1080p50-vbr`, `1080p60`, `1080p60-vbr`, `1080p60-ultra`
+- **Automatically unlocked ONLY on `1440p+` displays:** `1440p30` (CQP 20, L5.0) and `1440p60` (45 Mbps VBR + VBAQ, L5.0)
+- **Automatically unlocked ONLY on `4K` displays:** `4k30` (55 Mbps VBR + VBAQ, L5.0) and `4k60` (80 Mbps VBR + VBAQ, L5.1)
+- Toggle **MKV / MP4** (`M`) and **HEVC / AVC** (`C`) right inside the menu, and pick any preset by number or ID. If a 1440p/4K monitor is currently set lower in Windows Display Settings, DualAMDRec detects the panel max and tells you instead of silently upscaling.
+
+### Direct 1-Click Preset Launchers
 Pre-configured launchers save timestamped `.mkv` or `.mp4` files into `recordings\` by default (set the `DUALAMDREC_OUT` environment variable, e.g. `setx DUALAMDREC_OUT "D:\Recordings"`, to redirect all launchers to another folder or drive):
 
 **Crash-Safe MKV Launchers (Lossless 48 kHz PCM audio, power-cut resilient):**
-- Double-click **`Record_1080p60_HEVC.bat`** — **Daily Driver:** 1080p60 HEVC `quality` preset, CQP 20 (`I=18 / P=20`), Bayer dither, desktop audio (`F9` toggles start/stop, `Ctrl+C` cleanly finalizes).
-- Double-click **`Record_1080p60_Action_VBR.bat`** — **Fast-Action / Racing (Forza, Shooters):** 1080p60 HEVC `speed` preset, Peak-Constrained VBR `28 Mbps` (`peak 42 Mbps`) + **VBAQ** perceptual quality.
-- Double-click **`Record_1080p50_Action_VBR.bat`** — **100 Hz-Sync Fast-Action / Racing:** 1080p50 (`100 Hz ÷ 2`) HEVC `speed` preset, VBR `28 Mbps` + **VBAQ** — cuts CPU/GPU/VCN load by 17% while staying locked 2:1 to a 100 Hz display.
-- Double-click **`Record_1080p60_Ultra.bat`** — **Maximum Visual Fidelity (Scenic / Story Games like RDR2):** 1080p60 HEVC `quality` preset, CQP 18 (`I=16 / P=18`).
-- Double-click **`Record_1080p50_100HzSync.bat`** — **Zero-Judder 100 Hz Monitor Mode (Scenic):** 1080p50 HEVC `quality` preset, CQP 19 (`I=17 / P=19`).
-- Double-click **`Record_720p60_HEVC.bat`** — **Lowest Overhead:** 720p60 HEVC `quality` preset, CQP 20 with **16-tap Lanczos2** on-GPU sharpening downscale.
+- **`Record_1080p60_HEVC.bat`** — **Daily Driver:** 1080p60 HEVC `quality`, CQP 20 (`I=18 / P=20`), Bayer dither (`F9` toggles start/stop, `Ctrl+C` cleanly finalizes).
+- **`Record_1080p60_Action_VBR.bat`** — **Fast-Action / Racing (Forza, Shooters):** 1080p60 HEVC `speed`, Peak-Constrained VBR `28 Mbps` (`peak 42 Mbps`) + **VBAQ**.
+- **`Record_1080p50_Action_VBR.bat`** — **100 Hz-Sync Fast-Action / Racing:** 1080p50 (`100 Hz ÷ 2`) HEVC `speed`, VBR `28 Mbps` + **VBAQ**.
+- **`Record_1080p60_Ultra.bat`** — **Maximum Visual Fidelity (Scenic / Story Games like RDR2, Elden Ring):** 1080p60 HEVC `quality`, CQP 18 (`I=16 / P=18`).
+- **`Record_1080p50_100HzSync.bat`** — **Zero-Judder 100 Hz Monitor Mode (Scenic):** 1080p50 HEVC `quality`, CQP 19 (`I=17 / P=19`).
+- **`Record_1080p30_HEVC.bat`** — **Low-Overhead / Small Files:** 1080p30 HEVC `quality`, CQP 20 (HEVC Level 4.0).
+- **`Record_720p60_HEVC.bat`** — **Lowest Overhead:** 720p60 HEVC `quality`, CQP 20 with **16-tap Lanczos2** GPU downscale.
 
 **Direct MP4 Launchers (`hvc1` + 192 kbps AAC-LC, instant Discord / mobile / Premiere / CapCut ready):**
-- Double-click **`Record_1080p60_HEVC_MP4.bat`** — **Daily Driver MP4:** 1080p60 HEVC `quality`, CQP 20 + 192 kbps AAC-LC.
-- Double-click **`Record_1080p60_Action_VBR_MP4.bat`** — **Fast-Action / Racing MP4:** 1080p60 HEVC `speed`, 28 Mbps VBR + VBAQ + 192 kbps AAC-LC.
-- Double-click **`Record_1080p50_Action_VBR_MP4.bat`** — **100 Hz-Sync Fast-Action MP4:** 1080p50 HEVC `speed`, 28 Mbps VBR + VBAQ + 192 kbps AAC-LC.
-- *(Tip: Any MKV launcher also accepts `--format mp4`, and passing `-o clip.mp4` auto-selects MP4!)*
+- **`Record_1080p60_HEVC_MP4.bat`** — **Daily Driver MP4:** 1080p60 HEVC `quality`, CQP 20 + 192 kbps AAC-LC.
+- **`Record_1080p60_Action_VBR_MP4.bat`** — **Fast-Action / Racing MP4:** 1080p60 HEVC `speed`, 28 Mbps VBR + VBAQ + 192 kbps AAC-LC.
+- **`Record_1080p50_Action_VBR_MP4.bat`** — **100 Hz-Sync Fast-Action MP4:** 1080p50 HEVC `speed`, 28 Mbps VBR + VBAQ + 192 kbps AAC-LC.
+- **`Record_1080p30_HEVC_MP4.bat`** — **Low-Overhead MP4:** 1080p30 HEVC `quality`, CQP 20 + 192 kbps AAC-LC.
+- *(Tip: Any launcher also accepts `--format mp4`, `--preset-id 1440p60`, `--preset-id 4k30`, etc., and passing `-o clip.mp4` auto-selects MP4!)*
 
 **Diagnostics:**
-- Double-click **`Probe_GPUs.bat`** — Verifies capture GPU + iGPU AMF encoders.
+- **`Probe_GPUs.bat`** — Verifies capture GPU + iGPU AMF encoders.
 
 > **100 Hz FreeSync Smoothness Tip:** On 100 Hz FreeSync displays (50–100 Hz), for butter-smooth recordings either cap the game at **60 fps** (so FreeSync drops the display to 60 Hz for an exact 1:1 lock) or cap at **50 fps** and use **`Record_1080p50_Action_VBR.bat`** / **`Record_1080p50_100HzSync.bat`** (exact 2:1 integer lock with 100 Hz).
 
@@ -167,8 +178,11 @@ Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder init
 
 | Flag | Default | Description |
 |---|---|---|
-| `--list-gpus` | off | Enumerate DXGI adapters, outputs, and auto-selected capture/encode GPUs |
-| `--probe` | off | Self-test Vega 8 AMF HEVC & AVC caps, Init, ExtraData, and DX11 NV12 surfaces |
+| `--list-gpus` | off | Enumerate DXGI adapters, displays (active + max supported modes), and selected GPUs |
+| `--list-presets` | off | Detect display & AMF encoder capabilities and list all supported presets for your monitor |
+| `--menu`, `--interactive` | off | Open interactive preset selector (shows only resolutions supported by your display) |
+| `--preset-id <id>` | off | Select a named preset (`720p60`, `1080p30`, `1080p50`, `1080p50-vbr`, `1080p60`, `1080p60-vbr`, `1080p60-ultra`, `1440p30`, `1440p60`, `4k30`, `4k60`) with display-support validation |
+| `--probe` | off | Self-test encode GPU AMF HEVC & AVC caps, Init, ExtraData, and DX11 NV12 surfaces |
 | `--capture-gpu <idx>` | auto (primary output) | Override capture DXGI adapter index |
 | `--encode-gpu <idx>` | auto (Vega / 2nd AMD) | Override encode DXGI adapter index |
 | `--codec <hevc\|avc>` | `hevc` | Hardware encoder (`av1` rejected; unsupported on VCN 1.0) |
@@ -184,6 +198,7 @@ Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder init
 | `--no-audio` | off | Disable WASAPI desktop audio loopback |
 | `--no-cursor` | off | Hide GPU hardware mouse cursor overlay |
 | `--no-dither` | off | Disable 4x4 ordered Bayer luma dithering |
+| `--allow-upscale` | off | Allow recording above the active capture display resolution (blocked by default) |
 | `--wait-hotkey` | off | Wait for `F9` before starting the first recording |
 | `--duration <sec>` | `0` (manual) | Automatically stop and finalize after N seconds |
 

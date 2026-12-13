@@ -140,8 +140,10 @@ bool DesktopCapture::Initialize(
 }
 
 bool DesktopCapture::InitTestPatternGenerator(std::string& errorOut) {
-    srcWidth_ = 1920;
-    srcHeight_ = 1080;
+    // Keep 1080p minimum source so 720p tests exercise the Lanczos2 downscaler, while
+    // 1440p and 4K test-pattern runs render native 1:1 2560x1440 / 3840x2160 frames.
+    srcWidth_ = std::max<uint32_t>(1920u, config_.outWidth & ~1u);
+    srcHeight_ = std::max<uint32_t>(1080u, config_.outHeight & ~1u);
 
     Microsoft::WRL::ComPtr<ID3DBlob> csBlob;
     Microsoft::WRL::ComPtr<ID3DBlob> errBlob;

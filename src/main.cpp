@@ -1,6 +1,7 @@
 #include "amf/amf_runtime.hpp"
 #include "common/cli_options.hpp"
 #include "common/hr_util.hpp"
+#include "common/presets.hpp"
 #include "gpu/gpu_enumerator.hpp"
 #include "recorder.hpp"
 
@@ -245,11 +246,31 @@ int RunHardwareProbe(const dualamd::CliOptions& opts) {
     return 1;
 }
 
-int RunRecorder(const dualamd::CliOptions& opts) {
+int RunListPresets(const dualamd::CliOptions& opts) {
+    dualamd::SelectedGpus selected{};
+    dualamd::D3D11DeviceBundle captureBundle{};
+    dualamd::D3D11DeviceBundle encodeBundle{};
+    dualamd::AmfRuntime amf;
+    std::string err;
+
+    if (!SetupDualGpuAndAmf(opts, false, selected, captureBundle, encodeBundle, amf, err)) {
+        dualamd::LogError(err);
+        return 1;
+    }
+
+    const auto caps = dualamd::BuildSystemCapabilities(selected, amf);
+    const auto evaluated = dualamd::EvaluatePresetsForSystem(caps);
+    dualamd::PrintSystemCapabilitiesAndPresets(caps, evaluated, std::cout);
+    return 0;
+}
+
+int RunRecorder(const dualamd::CliOptions& initialOpts) {
     // Raise process priority above normal so DualAMDRec (~3% CPU) and AMF's internal
     // driver worker threads are never starved when 4-core games hit 100% CPU streaming spikes.
     SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
     dualamd::ScopedTimerPeriod timerPeriod(1);
+
+    dualamd::CliOptions opts = initialOpts;
 
     dualamd::SelectedGpus selected{};
     dualamd::D3D11DeviceBundle captureBundle{};
@@ -260,6 +281,62 @@ int RunRecorder(const dualamd::CliOptions& opts) {
     if (!SetupDualGpuAndAmf(opts, false, selected, captureBundle, encodeBundle, amf, err)) {
         dualamd::LogError(err);
         return 1;
+    }
+
+    // Validate display & encoder support for named presets, interactive menu, or explicit resolutions.
+    const bool needCapCheck = opts.interactiveMenu || !opts.presetId.empty() ||
+                              (!opts.testPattern && !opts.allowUpscale && (opts.width > 0 || opts.height > 0));
+    if (needCapCheck) {
+        const auto caps = dualamd::BuildSystemCapabilities(selected, amf);
+
+        if (opts.interactiveMenu) {
+            if (!dualamd::RunInteractivePresetMenu(caps, opts)) {
+                return 0;
+            }
+        } else if (!opts.presetId.empty()) {
+            dualamd::RecordingPresetDef def{};
+            if (!dualamd::FindPresetById(opts.presetId, def)) {
+                dualamd::LogError("Unknown --preset-id '" + opts.presetId +
+                                  "'. Run --list-presets to see valid presets for your display.");
+                return 1;
+            }
+            if (!opts.testPattern && !opts.allowUpscale) {
+                const auto evaluated = dualamd::EvaluatePresetsForSystem(caps);
+                for (const auto& ep : evaluated) {
+                    if (std::string(ep.def.id) == def.id && !ep.available) {
+                        dualamd::LogError("Preset '" + std::string(def.id) + "' (" +
+                                          std::to_string(def.width) + "x" + std::to_string(def.height) +
+                                          "@" + std::to_string(def.fps) + ") is not available on this system: " +
+                                          ep.unavailableReason +
+                                          ". Run --list-presets to see supported presets.");
+                        return 1;
+                    }
+                }
+            }
+            dualamd::ApplyPresetToOptions(def, opts);
+        } else if (!opts.testPattern && !opts.allowUpscale && (opts.width > 0 || opts.height > 0)) {
+            if (caps.activeWidth > 0 && caps.activeHeight > 0 &&
+                (opts.width > caps.activeWidth || opts.height > caps.activeHeight)) {
+                std::ostringstream oss;
+                oss << "Requested output resolution " << opts.width << "x" << opts.height
+                    << " exceeds active capture display " << caps.activeWidth << "x" << caps.activeHeight;
+                if (caps.maxDisplayWidth >= opts.width && caps.maxDisplayHeight >= opts.height) {
+                    oss << " (your monitor supports up to " << caps.maxDisplayWidth << "x"
+                        << caps.maxDisplayHeight << " — raise Windows Display resolution first)";
+                } else {
+                    oss << " (panel max is " << caps.maxDisplayWidth << "x" << caps.maxDisplayHeight << ")";
+                }
+                oss << ". Run --list-presets to see supported modes, or pass --allow-upscale to override.";
+                dualamd::LogError(oss.str());
+                return 1;
+            }
+            if (opts.width > caps.maxEncodeWidth || opts.height > caps.maxEncodeHeight) {
+                dualamd::LogError("Requested output resolution " + std::to_string(opts.width) + "x" +
+                                  std::to_string(opts.height) + " exceeds encode GPU max " +
+                                  std::to_string(caps.maxEncodeWidth) + "x" + std::to_string(caps.maxEncodeHeight) + ".");
+                return 1;
+            }
+        }
     }
 
     dualamd::ScopedHandle shutdownDoneEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
@@ -423,6 +500,10 @@ int main(int argc, char** argv) {
             dualamd::LogWarn(err);
         }
         return 0;
+    }
+
+    if (opts.listPresets) {
+        return RunListPresets(opts);
     }
 
     if (opts.probe) {

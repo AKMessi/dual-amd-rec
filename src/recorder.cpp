@@ -97,7 +97,9 @@ bool RecordingSession::Start(
 
     const uint32_t outW = capture_->OutputWidth();
     const uint32_t outH = capture_->OutputHeight();
-    framePool_.Initialize(20, outW, outH);
+    // 16 frames at 4K (~199 MB) keeps RAM modest on 16 GB systems while preserving the full 12-frame queue.
+    const size_t poolFrames = (outW >= 3840u || outH >= 2160u) ? 16u : 20u;
+    framePool_.Initialize(poolFrames, outW, outH);
 
     // 2. Initialize Vega 8 AMF hardware encoder
     encoder_ = std::make_unique<AmfEncoder>();
@@ -156,7 +158,7 @@ bool RecordingSession::Start(
     lastTelemetry100ns_ = sessionStart100ns_;
 
     // 3. Open output container (raw Annex-B stream, MP4 + AAC-LC, OR crash-safe Matroska .mkv)
-    const std::string writingApp = "DualAMDRec 2.1.0 (" +
+    const std::string writingApp = "DualAMDRec 2.2.0 (" +
                                    WideToUtf8(captureDevice.info.description) + " DXGI + " +
                                    WideToUtf8(encodeDevice.info.description) + " AMF)";
 

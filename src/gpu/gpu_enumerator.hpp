@@ -19,8 +19,15 @@ struct OutputInfo {
     RECT desktopCoordinates{};
     bool attachedToDesktop = false;
     bool isPrimary = false;
-    uint32_t width = 0;
-    uint32_t height = 0;
+    uint32_t width = 0;        // Current active physical desktop width
+    uint32_t height = 0;       // Current active physical desktop height
+    uint32_t refreshHz = 0;    // Current active refresh rate (Hz)
+    uint32_t maxWidth = 0;     // Maximum panel/mode width supported by display
+    uint32_t maxHeight = 0;    // Maximum panel/mode height supported by display
+    uint32_t maxRefreshHz = 0; // Maximum refresh rate (Hz) reported across modes
+    bool supports1080p = false;
+    bool supports1440p = false;
+    bool supports4k = false;
 };
 
 struct GpuAdapterInfo {

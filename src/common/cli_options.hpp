@@ -34,6 +34,8 @@ enum class OutputFormat {
 struct CliOptions {
     bool showHelp = false;
     bool listGpus = false;
+    bool listPresets = false;
+    bool interactiveMenu = false;
     bool probe = false;
 
     std::optional<uint32_t> captureGpuIndex;
@@ -53,6 +55,7 @@ struct CliOptions {
 
     bool captureCursor = true;
     bool enableDither = true;
+    bool allowUpscale = false;
     OutputFormat outputFormat = OutputFormat::Auto;
     bool rawOnly = false;
     bool noAudio = false;
@@ -60,6 +63,7 @@ struct CliOptions {
     bool testPattern = false;
     uint32_t durationSeconds = 0; // 0 = record until F9 or Ctrl+C
 
+    std::string presetId;
     std::string outputPath;
 };
 
@@ -106,8 +110,12 @@ inline const char* FormatName(OutputFormat fmt) {
 inline void PrintUsage(std::ostream& os = std::cout) {
     os << "DualAMDRec - Zero-Compositor, Zero-Hook Dual-AMD Windows 11 Game Recorder\n"
        << "Usage: DualAMDRec [options]\n\n"
-       << "Discovery & Diagnostics:\n"
-       << "  --list-gpus              Enumerate DXGI adapters, outputs, and auto-selected GPUs\n"
+       << "Discovery & Presets:\n"
+       << "  --list-gpus              Enumerate DXGI adapters, displays (with max modes), and selected GPUs\n"
+       << "  --list-presets           Detect display + encoder support and list available recording presets\n"
+       << "  --menu, --interactive    Launch interactive preset selector (shows only supported resolutions)\n"
+       << "  --preset-id <id>         Use a named preset (720p60, 1080p30, 1080p50, 1080p50-vbr, 1080p60,\n"
+       << "                           1080p60-vbr, 1080p60-ultra, 1440p30, 1440p60, 4k30, 4k60)\n"
        << "  --probe                  Run encode GPU AMF capability & init self-test\n"
        << "  -h, --help               Show this help message\n\n"
        << "GPU Selection:\n"
@@ -123,7 +131,8 @@ inline void PrintUsage(std::ostream& os = std::cout) {
        << "  --qp <0..51>             Constant QP value for CQP mode (default: 20; I-frames use qp-2)\n"
        << "  --bitrate <kbps>         Enable Peak-Constrained VBR + VBAQ at target bitrate in kbps\n"
        << "  --no-cursor              Disable GPU hardware mouse cursor compositing\n"
-       << "  --no-dither              Disable sub-LSB ordered Bayer dithering on Y luma plane\n\n"
+       << "  --no-dither              Disable sub-LSB ordered Bayer dithering on Y luma plane\n"
+       << "  --allow-upscale          Allow output resolution higher than active capture display\n\n"
        << "Output & Controls:\n"
        << "  --format <mkv|mp4>       Container format (default: mkv, or auto from -o .mp4; mp4 uses AAC-LC audio)\n"
        << "  -o, --output <path>      Output file path (default: auto timestamped .mkv/.mp4 or .h265/.h264)\n"
@@ -163,6 +172,16 @@ inline bool ParseCliOptions(int argc, char** argv, CliOptions& opts, std::string
             opts.showHelp = true;
         } else if (arg == "--list-gpus") {
             opts.listGpus = true;
+        } else if (arg == "--list-presets") {
+            opts.listPresets = true;
+        } else if (arg == "--menu" || arg == "--interactive") {
+            opts.interactiveMenu = true;
+        } else if (arg == "--preset-id") {
+            if (i + 1 >= argc) {
+                errorOut = "Missing value for --preset-id";
+                return false;
+            }
+            opts.presetId = argv[++i];
         } else if (arg == "--probe") {
             opts.probe = true;
         } else if (arg == "--capture-gpu") {
@@ -281,6 +300,8 @@ inline bool ParseCliOptions(int argc, char** argv, CliOptions& opts, std::string
             opts.captureCursor = false;
         } else if (arg == "--no-dither") {
             opts.enableDither = false;
+        } else if (arg == "--allow-upscale") {
+            opts.allowUpscale = true;
         } else if (arg == "--raw-only") {
             opts.rawOnly = true;
         } else if (arg == "--no-audio") {

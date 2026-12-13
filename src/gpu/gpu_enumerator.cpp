@@ -107,6 +107,68 @@ bool GpuEnumerator::EnumerateAdapters(std::vector<GpuAdapterInfo>& outAdapters, 
             outInfo.isPrimary = outInfo.attachedToDesktop &&
                                 outDesc.DesktopCoordinates.left == 0 &&
                                 outDesc.DesktopCoordinates.top == 0;
+
+            // Query true physical current display mode (unaffected by DPI scaling) + refresh rate.
+            DEVMODEW curMode{};
+            curMode.dmSize = sizeof(curMode);
+            if (EnumDisplaySettingsExW(outDesc.DeviceName, ENUM_CURRENT_SETTINGS, &curMode, 0) != FALSE) {
+                if (curMode.dmPelsWidth > 0 && curMode.dmPelsHeight > 0) {
+                    outInfo.width = curMode.dmPelsWidth;
+                    outInfo.height = curMode.dmPelsHeight;
+                }
+                if (curMode.dmDisplayFrequency > 1) {
+                    outInfo.refreshHz = curMode.dmDisplayFrequency;
+                }
+            }
+
+            outInfo.maxWidth = outInfo.width;
+            outInfo.maxHeight = outInfo.height;
+            outInfo.maxRefreshHz = outInfo.refreshHz;
+
+            auto recordSupportedMode = [&](uint32_t mw, uint32_t mh, uint32_t hz) {
+                if (mw == 0 || mh == 0) return;
+                const uint64_t area = static_cast<uint64_t>(mw) * static_cast<uint64_t>(mh);
+                const uint64_t bestArea = static_cast<uint64_t>(outInfo.maxWidth) * static_cast<uint64_t>(outInfo.maxHeight);
+                if (area > bestArea || (area == bestArea && hz > outInfo.maxRefreshHz)) {
+                    outInfo.maxWidth = mw;
+                    outInfo.maxHeight = mh;
+                }
+                if (hz > outInfo.maxRefreshHz) {
+                    outInfo.maxRefreshHz = hz;
+                }
+                if (mw >= 1920u && mh >= 1080u) outInfo.supports1080p = true;
+                if (mw >= 2560u && mh >= 1440u) outInfo.supports1440p = true;
+                if (mw >= 3840u && mh >= 2160u) outInfo.supports4k = true;
+            };
+            recordSupportedMode(outInfo.width, outInfo.height, outInfo.refreshHz);
+
+            // Enumerate all display modes via DXGI (preferred) and GDI EnumDisplaySettingsExW (fallback)
+            // so we reliably detect true 1440p / 4K panel capability even if Windows is scaled or set lower.
+            UINT numModes = 0;
+            constexpr UINT kModeFlags = DXGI_ENUM_MODES_INTERLACED | DXGI_ENUM_MODES_SCALING;
+            if (SUCCEEDED(output->GetDisplayModeList(DXGI_FORMAT_B8G8R8A8_UNORM, kModeFlags, &numModes, nullptr)) &&
+                numModes > 0) {
+                std::vector<DXGI_MODE_DESC> modes(numModes);
+                if (SUCCEEDED(output->GetDisplayModeList(DXGI_FORMAT_B8G8R8A8_UNORM, kModeFlags, &numModes, modes.data()))) {
+                    for (UINT m = 0; m < numModes; ++m) {
+                        uint32_t hz = 0;
+                        if (modes[m].RefreshRate.Denominator > 0) {
+                            hz = static_cast<uint32_t>(
+                                (static_cast<uint64_t>(modes[m].RefreshRate.Numerator) +
+                                 modes[m].RefreshRate.Denominator / 2) /
+                                modes[m].RefreshRate.Denominator);
+                        }
+                        recordSupportedMode(modes[m].Width, modes[m].Height, hz);
+                    }
+                }
+            }
+
+            DEVMODEW enumMode{};
+            enumMode.dmSize = sizeof(enumMode);
+            for (DWORD modeNum = 0; EnumDisplaySettingsExW(outDesc.DeviceName, modeNum, &enumMode, 0) != FALSE; ++modeNum) {
+                recordSupportedMode(enumMode.dmPelsWidth, enumMode.dmPelsHeight, enumMode.dmDisplayFrequency);
+            }
+
             if (outInfo.isPrimary) {
                 info.hasPrimaryOutput = true;
             }
@@ -285,8 +347,14 @@ void GpuEnumerator::PrintAdapterList(
         } else {
             for (const auto& o : a.outputs) {
                 std::cout << "      Output [" << o.outputIndex << "] " << WideToUtf8(o.deviceName)
-                          << " " << o.width << "x" << o.height
-                          << " @ (" << o.desktopCoordinates.left << "," << o.desktopCoordinates.top << ")"
+                          << " " << o.width << "x" << o.height;
+                if (o.refreshHz > 0) {
+                    std::cout << " @ " << o.refreshHz << " Hz";
+                }
+                if (o.maxWidth > o.width || o.maxHeight > o.height) {
+                    std::cout << " (Max: " << o.maxWidth << "x" << o.maxHeight << ")";
+                }
+                std::cout << " @ (" << o.desktopCoordinates.left << "," << o.desktopCoordinates.top << ")"
                           << (o.attachedToDesktop ? " [Desktop]" : " [Detached]")
                           << (o.isPrimary ? " [PRIMARY]" : "") << "\n";
             }

@@ -771,7 +771,7 @@ std::vector<uint8_t> Mp4Muxer::BuildMoovBoxLocked() const {
 
     // --- udta / meta / ©too writing tool metadata ---
     const std::string writingApp =
-        config_.writingApp.empty() ? "DualAMDRec 2.1.0 (DXGI + AMF)" : config_.writingApp;
+        config_.writingApp.empty() ? "DualAMDRec 2.2.0 (DXGI + AMF)" : config_.writingApp;
     AppendBox(moovBody, BuildUdtaWritingAppBox(writingApp));
 
     return WrapBox("moov", moovBody);
