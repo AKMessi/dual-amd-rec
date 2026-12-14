@@ -111,6 +111,7 @@ bool RecordingSession::Start(
     encCfg.fps = opts.fps;
     encCfg.qp = opts.qp;
     encCfg.bitrateKbps = opts.bitrateKbps;
+    encCfg.isVegaEncodeGpu = selectedGpus.encodeInfo.isVega;
 
     auto onVideoPacket = [this](EncodedVideoPacket&& pkt) {
         if (rawOnly_) {
@@ -158,7 +159,7 @@ bool RecordingSession::Start(
     lastTelemetry100ns_ = sessionStart100ns_;
 
     // 3. Open output container (raw Annex-B stream, MP4 + AAC-LC, OR crash-safe Matroska .mkv)
-    const std::string writingApp = "DualAMDRec 2.2.0 (" +
+    const std::string writingApp = "DualAMDRec 2.3.0 (" +
                                    WideToUtf8(captureDevice.info.description) + " DXGI + " +
                                    WideToUtf8(encodeDevice.info.description) + " AMF)";
 
@@ -323,7 +324,9 @@ bool RecordingSession::Start(
     } else {
         banner << "CQP " << opts.qp << " (I=" << std::max<int32_t>(0, opts.qp - 2) << "/P=" << opts.qp << ", 2-ref)";
     }
-    banner << " (" << WideToUtf8(encodeDevice.info.description) << ")\n"
+    banner << " (" << WideToUtf8(encodeDevice.info.description) << ", "
+           << encoder_->UploadPathName()
+           << (encoder_->VcnClockBoostActive() ? ", VCN 959MHz Boost" : "") << ")\n"
            << "  Format:  " << (rawOnly_ ? "Raw Annex-B" : (useMp4_ ? "MP4 (ISO BMFF 64-bit, hvc1/avc1 + AAC-LC)" : "MKV (Crash-Safe Matroska, 0.1ms)")) << "\n"
            << "  Audio:   "
            << (rawOnly_ ? "disabled (--raw-only)"
@@ -482,6 +485,7 @@ bool RecordingSession::Stop(RecordingSummary& outSummary, std::string& errorOut)
 
     encoder_.reset();
     capture_.reset();
+    framePool_.Clear();
     running_ = false;
 
     outSummary.outputPath = outputPath_;

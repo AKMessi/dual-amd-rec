@@ -1,8 +1,8 @@
-# DualAMDRec v2.2
+# DualAMDRec v2.3
 
 Lightweight, zero-compositor, zero-hook Windows 11 x64 game recorder built in C++20 for dual-AMD systems—especially encoder-less RDNA 2 GPUs (**RX 6400 / RX 6500 XT**) paired with a Ryzen APU iGPU (developed & tested on **AMD Radeon RX 6400 + AMD Radeon Vega 8 / VCN 1.0**).
 
-## Architecture (v2.2 Hardware-Aware Multi-Resolution MKV & MP4 Pipeline)
+## Architecture (v2.3 Bare-Metal 4K / 1440p Zero-Copy & VCN 959 MHz Pipeline)
 
 ```
 RX 6400 (Capture GPU, Primary Output)
@@ -13,21 +13,23 @@ RX 6400 (Capture GPU, Primary Output)
   │     └── Auto-recovers from DXGI_ERROR_ACCESS_LOST (Alt-Tab, UAC, resolution change)
   ├── Embedded HLSL Compute Shader (cs_5_0, BT.709 limited-range)
   │     ├── Native 1:1 SrcTex.Load() (bit-exact) OR 16-tap Lanczos2 sharpening downscaler
+  │     ├── RDNA 2 LDS (groupshared) chroma neighbor reuse (~30% fewer RX 6400 texture fetches, bit-exact)
   │     ├── Optional 4x4 ordered Bayer sub-LSB dithering (eliminates dark-scene gradient banding)
   │     └── Single-pass BGRA -> NV12 (R8_UNORM Y + R8G8_UNORM UV) + GPU cursor compositing
   └── 6-Slot Non-Blocking Staging FIFO (D3D11_MAP_FLAG_DO_NOT_WAIT, 1-in/1-out shock absorber) + Zero-GPU-Work Duplicate Bypass
-          │  (never stalls capture clock or halves framerate even at 99% GPU load; AVX2 VMOVNTDQA readback)
+          │  (never stalls capture clock; AVX2 VMOVNTDQA + L3-safe VMOVNTDQ readback for >=1440p)
           ▼
-    Refcounted 64B-Aligned NV12 Pool (20 frames) + Bounded Lock-Free SPSC Queue (capacity 12 = 200 ms)
+    Refcounted 64B-Aligned NV12 Pool (16-20 frames, freed on stop) + Bounded Lock-Free SPSC Queue (capacity 12 = 200 ms)
           │  (system RAM transfer — no cross-GPU shared handles across split AMD drivers)
           ▼
 Vega 8 iGPU (Encode GPU, VCN 1.0)
   ├── Explicit ID3D11Device bound to Vega 8 adapter (never nullptr)
   ├── Dynamic AMF loader (amfrt64.dll + automatic split-branch DriverStore amfrtdrv64.dll fallback)
-  ├── AVX2 VMOVNTDQ non-temporal upload (bypasses Ryzen 3 3200G 4 MB L3 cache to protect game 1% lows)
-  ├── Pooled Vega 8 AMFSurface (AMF_MEMORY_DX11 / AMF_SURFACE_NV12)
+  ├── Zero-Copy Direct DX11 Dynamic Upload (12-slot D3D11_USAGE_DYNAMIC NV12 -> CreateSurfaceFromDX11Native)
+  │     └── Eliminates Vega staging textures & CopyResource blits; unlocked AVX2 VMOVNTDQ streaming (~0.1ms Map)
+  ├── VCN 1.0 SMU10 959 MHz Clock Keeper (auto-enabled on Vega for >=1440p: defeats idle 399 MHz VCLK lock, +2.6x FPS)
   └── Async SubmitInput + QueryOutput threads
-        └── HEVC Main / AVC High, QUALITY preset, 2-ref frames, I-frame QP = QP-2, VBAQ (VBR)
+        └── HEVC Main / AVC High, QUALITY/BALANCED/SPEED presets, 2-ref frames, I-frame QP = QP-2, VBAQ (VBR)
           │
           ├── + Dedicated WASAPI Loopback Thread (48 kHz 16-bit stereo PCM, 4-point Catmull-Rom cubic
           │     resampler, continuous sample-counted clock with 25 ms drift guard)
@@ -59,8 +61,8 @@ On Windows 11, RX 6400 (RDNA 2, `32.0.x` driver branch) and Vega 8 (Polaris/Vega
 Double-click **`Start_DualAMDRec.bat`** to auto-detect your active physical display resolution/refresh rate (DPI-aware, immune to Windows scaling) and your iGPU's AMF hardware encoder caps, showing **only the presets your system supports**:
 - **Always available (`>= 720p`):** `720p60` (Lanczos2)
 - **Available on `1080p+` displays:** `1080p30`, `1080p50` (`100 Hz ÷ 2`), `1080p50-vbr`, `1080p60`, `1080p60-vbr`, `1080p60-ultra`
-- **Automatically unlocked ONLY on `1440p+` displays:** `1440p30` (CQP 20, L5.0) and `1440p60` (45 Mbps VBR + VBAQ, L5.0)
-- **Automatically unlocked ONLY on `4K` displays:** `4k30` (55 Mbps VBR + VBAQ, L5.0) and `4k60` (80 Mbps VBR + VBAQ, L5.1)
+- **Automatically unlocked ONLY on `1440p+` displays:** `1440p30` (CQP 20, L5.0), `1440p60` (45 Mbps VBR + VBAQ, `quality`, 0-drop on Vega 8, L5.0), and `1440p60-cqp` (CQP 20, `quality`, L5.0)
+- **Automatically unlocked ONLY on `4K` displays:** `4k30` (55 Mbps VBR + VBAQ, `balanced`, locked 0-drop on Vega 8, L5.0) and `4k60` (80 Mbps VBR + VBAQ, `speed`, L5.1 — ~51 fps silicon ceiling on VCN 1.0, full 60 fps on VCN 2.0+)
 - Toggle **MKV / MP4** (`M`) and **HEVC / AVC** (`C`) right inside the menu, and pick any preset by number or ID. If a 1440p/4K monitor is currently set lower in Windows Display Settings, DualAMDRec detects the panel max and tells you instead of silently upscaling.
 
 ### Direct 1-Click Preset Launchers
@@ -181,7 +183,7 @@ Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder init
 | `--list-gpus` | off | Enumerate DXGI adapters, displays (active + max supported modes), and selected GPUs |
 | `--list-presets` | off | Detect display & AMF encoder capabilities and list all supported presets for your monitor |
 | `--menu`, `--interactive` | off | Open interactive preset selector (shows only resolutions supported by your display) |
-| `--preset-id <id>` | off | Select a named preset (`720p60`, `1080p30`, `1080p50`, `1080p50-vbr`, `1080p60`, `1080p60-vbr`, `1080p60-ultra`, `1440p30`, `1440p60`, `4k30`, `4k60`) with display-support validation |
+| `--preset-id <id>` | off | Select a named preset (`720p60`, `1080p30`, `1080p50`, `1080p50-vbr`, `1080p60`, `1080p60-vbr`, `1080p60-ultra`, `1440p30`, `1440p60`, `1440p60-cqp`, `4k30`, `4k60`) with display-support validation |
 | `--probe` | off | Self-test encode GPU AMF HEVC & AVC caps, Init, ExtraData, and DX11 NV12 surfaces |
 | `--capture-gpu <idx>` | auto (primary output) | Override capture DXGI adapter index |
 | `--encode-gpu <idx>` | auto (Vega / 2nd AMD) | Override encode DXGI adapter index |

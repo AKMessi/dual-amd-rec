@@ -99,6 +99,12 @@ public:
         }
     }
 
+    void Clear() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        freeList_.clear();
+        storage_.clear();
+    }
+
 private:
     std::mutex mutex_;
     std::vector<std::unique_ptr<HostNv12Frame>> storage_;

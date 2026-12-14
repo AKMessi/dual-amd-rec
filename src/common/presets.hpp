@@ -60,16 +60,20 @@ struct EvaluatedPreset {
 inline const std::vector<RecordingPresetDef>& AllRecordingPresets() {
     static const std::vector<RecordingPresetDef> kPresets = {
         {
-            "4k60", "4K 60fps", "Fast-Action VBR 80 Mbps + VBAQ (speed)",
+            "4k60", "4K 60fps", "Max-Rate VBR 80 Mbps + VBAQ (speed)",
             3840, 2160, 60, QualityPreset::Speed, 20, 80000u, false, true
         },
         {
-            "4k30", "4K 30fps", "Crisp 4K VBR 55 Mbps + VBAQ (speed)",
-            3840, 2160, 30, QualityPreset::Speed, 20, 55000u, false, false
+            "4k30", "4K 30fps", "Locked 4K VBR 55 Mbps + VBAQ (balanced)",
+            3840, 2160, 30, QualityPreset::Balanced, 20, 55000u, false, false
         },
         {
-            "1440p60", "1440p 60fps", "Smooth QHD VBR 45 Mbps + VBAQ (speed)",
-            2560, 1440, 60, QualityPreset::Speed, 20, 45000u, false, true
+            "1440p60", "1440p 60fps", "Locked QHD VBR 45 Mbps + VBAQ (quality)",
+            2560, 1440, 60, QualityPreset::Quality, 20, 45000u, false, false
+        },
+        {
+            "1440p60-cqp", "1440p 60fps", "Archival QHD CQP 20 (quality)",
+            2560, 1440, 60, QualityPreset::Quality, 20, std::nullopt, false, false
         },
         {
             "1440p30", "1440p 30fps", "Crisp QHD CQP 20 (quality)",
@@ -209,10 +213,13 @@ inline void ApplyPresetToOptions(const RecordingPresetDef& def, CliOptions& opts
     opts.presetExplicit = true;
     opts.qp = def.qp;
     opts.bitrateKbps = def.bitrateKbps;
-    // Keep AVC safe on VCN 1.0 if user toggled codec to AVC on a quality preset at >=1080p50.
-    if (opts.codec == VideoCodec::AVC && opts.preset == QualityPreset::Quality &&
-        opts.width >= 1920 && opts.fps >= 50) {
-        opts.preset = QualityPreset::Balanced;
+    // Keep AVC safe on VCN 1.0 if user toggled codec to AVC on a high-res 50/60fps preset.
+    if (opts.codec == VideoCodec::AVC && opts.fps >= 50) {
+        if (opts.width >= 2560) {
+            opts.preset = QualityPreset::Speed;
+        } else if (opts.preset == QualityPreset::Quality && opts.width >= 1920) {
+            opts.preset = QualityPreset::Balanced;
+        }
     }
 }
 
@@ -221,7 +228,7 @@ inline void PrintSystemCapabilitiesAndPresets(
     const std::vector<EvaluatedPreset>& evaluated,
     std::ostream& os = std::cout) {
     os << "========================================================================\n"
-       << " DualAMDRec v2.2.0 - Hardware-Detected Recording Presets\n"
+       << " DualAMDRec v2.3.0 - Hardware-Detected Recording Presets\n"
        << "========================================================================\n"
        << " Capture GPU : " << caps.captureGpuName << "\n"
        << " Display     : " << (caps.displayDeviceName.empty() ? "(primary)" : caps.displayDeviceName)
@@ -256,7 +263,7 @@ inline void PrintSystemCapabilitiesAndPresets(
                 os << " *100Hz Sync*";
             }
             if (ep.def.warnVcn1Throughput && caps.encodeIsVega) {
-                os << " (heavy on VCN 1.0)";
+                os << " (VCN 1.0 max ~51fps; 60fps on VCN 2.0+)";
             }
             os << "\n";
         } else {

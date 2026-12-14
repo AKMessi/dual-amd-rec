@@ -115,7 +115,7 @@ inline void PrintUsage(std::ostream& os = std::cout) {
        << "  --list-presets           Detect display + encoder support and list available recording presets\n"
        << "  --menu, --interactive    Launch interactive preset selector (shows only supported resolutions)\n"
        << "  --preset-id <id>         Use a named preset (720p60, 1080p30, 1080p50, 1080p50-vbr, 1080p60,\n"
-       << "                           1080p60-vbr, 1080p60-ultra, 1440p30, 1440p60, 4k30, 4k60)\n"
+       << "                           1080p60-vbr, 1080p60-ultra, 1440p30, 1440p60, 1440p60-cqp, 4k30, 4k60)\n"
        << "  --probe                  Run encode GPU AMF capability & init self-test\n"
        << "  -h, --help               Show this help message\n\n"
        << "GPU Selection:\n"
@@ -323,10 +323,10 @@ inline bool ParseCliOptions(int argc, char** argv, CliOptions& opts, std::string
         return false;
     }
 
-    // Vega 8 VCN 1.0 sustains 71+ fps @ 1080p on HEVC 'quality', whereas AVC 'quality'
-    // drops to ~35 fps at 1080p; auto-select 'balanced' (60+ fps, 0 drops) for AVC unless overridden.
+    // Vega 8 VCN 1.0 sustains 100+ fps @ 1440p on HEVC 'quality', whereas AVC caps lower;
+    // auto-select 'speed' at >=1440p50 or 'balanced' at 1080p for AVC unless overridden.
     if (opts.codec == VideoCodec::AVC && !opts.presetExplicit) {
-        opts.preset = QualityPreset::Balanced;
+        opts.preset = (opts.width >= 2560 && opts.fps >= 50) ? QualityPreset::Speed : QualityPreset::Balanced;
     }
 
     return true;

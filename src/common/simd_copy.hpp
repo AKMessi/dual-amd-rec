@@ -34,8 +34,10 @@ inline bool CpuSupportsAvx2() {
 }
 
 // Fast GPU-staging readback copy (RX 6400 D3D11_CPU_ACCESS_READ -> 64B-aligned host buffer).
-// Uses AVX2 VMOVNTDQA streaming loads to maximize read throughput from write-combining/GTT memory.
-inline void CopyFromGpuStagingRow(uint8_t* dst, const uint8_t* src, size_t bytes) {
+// Uses AVX2 VMOVNTDQA streaming loads from write-combining/GTT memory. When nonTemporalDst is true
+// (used for >=1440p planes that exceed a 4 MB APU L3 cache), pairs VMOVNTDQA with VMOVNTDQ streaming
+// stores so 5.5-12.4 MB frames never evict active game data from the CPU L3 cache.
+inline void CopyFromGpuStagingRow(uint8_t* dst, const uint8_t* src, size_t bytes, bool nonTemporalDst = false) {
     if (!CpuSupportsAvx2() || bytes < 128) {
         std::memcpy(dst, src, bytes);
         return;
@@ -48,7 +50,23 @@ inline void CopyFromGpuStagingRow(uint8_t* dst, const uint8_t* src, size_t bytes
     }
 
     const bool dstAligned = ((reinterpret_cast<uintptr_t>(dst + i) & 31u) == 0);
-    if (dstAligned) {
+    if (dstAligned && nonTemporalDst) {
+        for (; i + 128 <= bytes; i += 128) {
+            __m256i v0 = _mm256_stream_load_si256(reinterpret_cast<const __m256i*>(src + i + 0));
+            __m256i v1 = _mm256_stream_load_si256(reinterpret_cast<const __m256i*>(src + i + 32));
+            __m256i v2 = _mm256_stream_load_si256(reinterpret_cast<const __m256i*>(src + i + 64));
+            __m256i v3 = _mm256_stream_load_si256(reinterpret_cast<const __m256i*>(src + i + 96));
+            _mm256_stream_si256(reinterpret_cast<__m256i*>(dst + i + 0), v0);
+            _mm256_stream_si256(reinterpret_cast<__m256i*>(dst + i + 32), v1);
+            _mm256_stream_si256(reinterpret_cast<__m256i*>(dst + i + 64), v2);
+            _mm256_stream_si256(reinterpret_cast<__m256i*>(dst + i + 96), v3);
+        }
+        for (; i + 32 <= bytes; i += 32) {
+            _mm256_stream_si256(
+                reinterpret_cast<__m256i*>(dst + i),
+                _mm256_stream_load_si256(reinterpret_cast<const __m256i*>(src + i)));
+        }
+    } else if (dstAligned) {
         for (; i + 128 <= bytes; i += 128) {
             __m256i v0 = _mm256_stream_load_si256(reinterpret_cast<const __m256i*>(src + i + 0));
             __m256i v1 = _mm256_stream_load_si256(reinterpret_cast<const __m256i*>(src + i + 32));
@@ -135,8 +153,14 @@ inline void CopyPlaneFromGpuStaging(
     size_t srcPitch,
     size_t rowBytes,
     uint32_t rows) {
+    const size_t totalBytes = rowBytes * static_cast<size_t>(rows);
+    // Planes >= 2.5 MB (1440p/4K Y or 4K UV) exceed typical APU L3 working sets; stream directly to RAM.
+    const bool useNtDst = (totalBytes >= (2560u * 1024u));
     if (dstPitch == rowBytes && srcPitch == rowBytes) {
-        CopyFromGpuStagingRow(dst, src, rowBytes * static_cast<size_t>(rows));
+        CopyFromGpuStagingRow(dst, src, totalBytes, useNtDst);
+        if (useNtDst) {
+            FlushNonTemporalStores();
+        }
         return;
     }
     if (!CpuSupportsAvx2() || rowBytes < 128) {
@@ -151,7 +175,11 @@ inline void CopyPlaneFromGpuStaging(
         CopyFromGpuStagingRow(
             dst + static_cast<size_t>(r) * dstPitch,
             src + static_cast<size_t>(r) * srcPitch,
-            rowBytes);
+            rowBytes,
+            useNtDst);
+    }
+    if (useNtDst) {
+        FlushNonTemporalStores();
     }
 }
 

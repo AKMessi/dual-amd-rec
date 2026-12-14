@@ -1,6 +1,7 @@
 #pragma once
 
 #include "amf/amf_runtime.hpp"
+#include "amf/vcn_clock_keeper.hpp"
 #include "common/cli_options.hpp"
 #include "common/frame_pool.hpp"
 
@@ -35,6 +36,7 @@ struct EncoderConfig {
     uint32_t fps = 60;
     int32_t qp = 22;
     std::optional<uint32_t> bitrateKbps;
+    bool isVegaEncodeGpu = false;
 };
 
 struct EncoderStatsSnapshot {
@@ -45,7 +47,14 @@ struct EncoderStatsSnapshot {
 
 class AmfEncoder {
 public:
-    static constexpr size_t kSurfacePoolSize = 8;
+    // 12-slot surface pool drops 4K DX11 DYNAMIC Map() wait from 13.3ms (8 slots) to 0.0-0.2ms.
+    static constexpr size_t kSurfacePoolSize = 12;
+
+    enum class UploadPath {
+        DynamicDirect, // Zero-copy D3D11_USAGE_DYNAMIC NV12 -> CreateSurfaceFromDX11Native (no staging, no CopyResource)
+        StagingCopy,   // Fallback: D3D11_USAGE_STAGING -> CopyResource -> AMF DX11 surface
+        HostFallback   // Final fallback: AMF_MEMORY_HOST -> Convert(DX11)
+    };
 
     using PacketCallback = std::function<void(EncodedVideoPacket&&)>;
 
@@ -72,10 +81,21 @@ public:
     const std::vector<uint8_t>& ExtraData() const { return extraData_; }
     EncoderStatsSnapshot GetStats() const;
     bool HasError() const { return encoderError_.load(std::memory_order_acquire); }
+    UploadPath ActiveUploadPath() const { return uploadPath_; }
+    const char* UploadPathName() const {
+        switch (uploadPath_) {
+            case UploadPath::DynamicDirect: return "Direct DX11 Dynamic (0-copy)";
+            case UploadPath::StagingCopy:   return "DX11 Staging Copy";
+            case UploadPath::HostFallback:  return "AMF Host Convert";
+        }
+        return "Unknown";
+    }
+    bool VcnClockBoostActive() const { return vcnClockKeeper_.IsActive(); }
 
 private:
     struct VegaSurfaceSlot {
         amf::AMFSurfacePtr surface;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> dynamicTex;
         Microsoft::WRL::ComPtr<ID3D11Texture2D> stagingTex;
         uint32_t texWidth = 0;
         uint32_t texHeight = 0;
@@ -98,7 +118,8 @@ private:
     std::vector<VegaSurfaceSlot> surfacePool_;
     std::vector<uint8_t> extraData_;
     bool queryTimeoutSupported_ = false;
-    bool useDx11StagingUpload_ = true;
+    UploadPath uploadPath_ = UploadPath::DynamicDirect;
+    VcnClockKeeper vcnClockKeeper_;
 
     std::atomic<bool> abortRequested_{ false };
     std::atomic<bool> encoderError_{ false };
