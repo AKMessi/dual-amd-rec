@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(DualAMDRec
-    VERSION 2.3.0
+    VERSION 2.4.0
     DESCRIPTION "Lightweight zero-compositor, zero-hook dual-AMD Windows 11 game recorder"
     LANGUAGES CXX
 )
@@ -51,10 +51,13 @@ add_executable(DualAMDRec
     src/capture/bgra_to_nv12_shader.cpp
     src/capture/desktop_capture.cpp
     src/audio/aac_encoder.cpp
+    src/audio/audio_mixer.cpp
     src/audio/wasapi_capture.cpp
+    src/audio/wasapi_mic_capture.cpp
     src/mux/nal_parser.cpp
     src/mux/mkv_muxer.cpp
     src/mux/mp4_muxer.cpp
+    src/net/rtmp_publisher.cpp
 )
 
 target_include_directories(DualAMDRec
@@ -106,6 +109,8 @@ target_link_libraries(DualAMDRec
         wmcodecdspuuid
         user32
         advapi32
+        ws2_32
+        secur32
 )
 
 set_target_properties(DualAMDRec PROPERTIES

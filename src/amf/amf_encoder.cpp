@@ -157,15 +157,27 @@ bool AmfEncoder::Initialize(
 
         if (config_.bitrateKbps.has_value()) {
             const int64_t targetBps = static_cast<int64_t>(*config_.bitrateKbps) * 1000LL;
-            const int64_t peakBps = (targetBps * 3LL) / 2LL;
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,
-                                  static_cast<amf_int64>(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR));
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, targetBps);
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, peakBps);
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_VBV_BUFFER_SIZE, targetBps);
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_FILLER_DATA_ENABLE, false);
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENABLE_VBAQ, true);
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_SKIP_FRAME_ENABLE, false);
+            if (config_.useCbr) {
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,
+                                      static_cast<amf_int64>(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CBR));
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, targetBps);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, targetBps);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_VBV_BUFFER_SIZE, targetBps);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_FILLER_DATA_ENABLE, true);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENFORCE_HRD, true);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENABLE_VBAQ, false);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_SKIP_FRAME_ENABLE, false);
+            } else {
+                const int64_t peakBps = (targetBps * 3LL) / 2LL;
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,
+                                      static_cast<amf_int64>(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR));
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, targetBps);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, peakBps);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_VBV_BUFFER_SIZE, targetBps);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_FILLER_DATA_ENABLE, false);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENABLE_VBAQ, true);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_SKIP_FRAME_ENABLE, false);
+            }
         } else {
             encoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,
                                   static_cast<amf_int64>(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CONSTANT_QP));
@@ -240,15 +252,27 @@ bool AmfEncoder::Initialize(
 
         if (config_.bitrateKbps.has_value()) {
             const int64_t targetBps = static_cast<int64_t>(*config_.bitrateKbps) * 1000LL;
-            const int64_t peakBps = (targetBps * 3LL) / 2LL;
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
-                                  static_cast<amf_int64>(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR));
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, peakBps);
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, targetBps);
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, true);
-            encoder_->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_SKIP_FRAME_ENABLE, false);
+            if (config_.useCbr) {
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
+                                      static_cast<amf_int64>(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR));
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, targetBps);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, targetBps);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, true);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, true);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, false);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_SKIP_FRAME_ENABLE, false);
+            } else {
+                const int64_t peakBps = (targetBps * 3LL) / 2LL;
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
+                                      static_cast<amf_int64>(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR));
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, peakBps);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, targetBps);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, true);
+                encoder_->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_SKIP_FRAME_ENABLE, false);
+            }
         } else {
             encoder_->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
                                   static_cast<amf_int64>(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CONSTANT_QP));

@@ -36,6 +36,7 @@ struct EncoderConfig {
     uint32_t fps = 60;
     int32_t qp = 22;
     std::optional<uint32_t> bitrateKbps;
+    bool useCbr = false; // Strict CBR for live RTMP streaming (YouTube / Twitch)
     bool isVegaEncodeGpu = false;
 };
 

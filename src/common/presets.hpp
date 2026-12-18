@@ -1,6 +1,7 @@
 #pragma once
 
 #include "amf/amf_runtime.hpp"
+#include "audio/wasapi_mic_capture.hpp"
 #include "common/cli_options.hpp"
 #include "common/hr_util.hpp"
 #include "gpu/gpu_enumerator.hpp"
@@ -48,6 +49,8 @@ struct SystemCapabilities {
     uint32_t maxEncodeHeight = 2160;
     bool hevcSupported = true;
     bool avcSupported = true;
+
+    std::vector<MicDeviceInfo> mics;
 };
 
 struct EvaluatedPreset {
@@ -147,6 +150,9 @@ inline SystemCapabilities BuildSystemCapabilities(
         caps.maxEncodeHeight = static_cast<uint32_t>(avcProbe.maxHeight);
     }
 
+    std::string micEnumErr;
+    WasapiMicCapture::EnumerateDevices(caps.mics, micEnumErr);
+
     return caps;
 }
 
@@ -228,7 +234,7 @@ inline void PrintSystemCapabilitiesAndPresets(
     const std::vector<EvaluatedPreset>& evaluated,
     std::ostream& os = std::cout) {
     os << "========================================================================\n"
-       << " DualAMDRec v2.3.0 - Hardware-Detected Recording Presets\n"
+       << " DualAMDRec v2.4.0 - Hardware-Detected Recording Presets\n"
        << "========================================================================\n"
        << " Capture GPU : " << caps.captureGpuName << "\n"
        << " Display     : " << (caps.displayDeviceName.empty() ? "(primary)" : caps.displayDeviceName)
@@ -319,6 +325,21 @@ inline bool RunInteractivePresetMenu(
         opts.outputFormat = ResolveOutputFormat(opts);
     }
 
+    auto selectedMicLabel = [&]() -> std::string {
+        if (caps.mics.empty()) {
+            return "(no active microphone detected)";
+        }
+        if (opts.micDeviceIndex.has_value() && *opts.micDeviceIndex < caps.mics.size()) {
+            return "[" + std::to_string(*opts.micDeviceIndex) + "] " + caps.mics[*opts.micDeviceIndex].name;
+        }
+        for (const auto& m : caps.mics) {
+            if (m.isDefault) {
+                return "[" + std::to_string(m.index) + "] " + m.name + " (Default)";
+            }
+        }
+        return "[0] " + caps.mics[0].name;
+    };
+
     for (;;) {
         std::cout << "\n";
         PrintSystemCapabilitiesAndPresets(caps, evaluated, std::cout);
@@ -334,9 +355,22 @@ inline bool RunInteractivePresetMenu(
                   << " Codec         : "
                   << (opts.codec == VideoCodec::HEVC ? "HEVC (H.265)" : "AVC (H.264)")
                   << "   [C to toggle]\n"
-                  << "------------------------------------------------------------------------\n"
+                  << " Microphone    : ";
+        if (opts.enableMic && !caps.mics.empty()) {
+            std::cout << (opts.micStartMuted ? "MUTED " : "ON ") << selectedMicLabel()
+                      << " (F10 live mute/unmute)   [V to toggle"
+                      << (caps.mics.size() > 1 ? ", D to switch" : "") << "]\n";
+        } else if (caps.mics.empty()) {
+            std::cout << "UNAVAILABLE (no active Windows mic found)\n";
+        } else {
+            std::cout << "OFF (desktop + Discord only; press F10 live anytime)   [V to toggle"
+                      << (caps.mics.size() > 1 ? ", D to pick" : "") << "]\n";
+        }
+        std::cout << "------------------------------------------------------------------------\n"
                   << " Select preset [1-" << available.size()
-                  << "], [M] MKV/MP4, [C] HEVC/AVC, or [Q] Quit: " << std::flush;
+                  << "], [M] MKV/MP4, [C] HEVC/AVC, [V] Mic"
+                  << (caps.mics.size() > 1 ? ", [D] Mic Device" : "")
+                  << ", or [Q] Quit: " << std::flush;
 
         std::string input;
         if (!std::getline(std::cin, input)) {
@@ -379,6 +413,32 @@ inline bool RunInteractivePresetMenu(
             }
             continue;
         }
+        if (input == "v" || input == "V") {
+            if (caps.mics.empty()) {
+                std::cout << "[WARN] No active Windows microphones detected.\n";
+            } else {
+                opts.enableMic = !opts.enableMic;
+                opts.micStartMuted = false;
+            }
+            continue;
+        }
+        if ((input == "d" || input == "D") && caps.mics.size() > 1) {
+            uint32_t currentIdx = 0;
+            if (opts.micDeviceIndex.has_value() && *opts.micDeviceIndex < caps.mics.size()) {
+                currentIdx = *opts.micDeviceIndex;
+            } else {
+                for (const auto& m : caps.mics) {
+                    if (m.isDefault) {
+                        currentIdx = m.index;
+                        break;
+                    }
+                }
+            }
+            opts.micDeviceIndex = static_cast<uint32_t>((currentIdx + 1) % caps.mics.size());
+            opts.enableMic = true;
+            opts.micStartMuted = false;
+            continue;
+        }
 
         // Allow either numeric index [1..N] OR typing a preset ID directly (e.g. "1080p30", "1440p60").
         try {
@@ -390,7 +450,8 @@ inline bool RunInteractivePresetMenu(
                           << " (" << available[choice - 1].label << " - "
                           << available[choice - 1].summary << ") ["
                           << FormatName(ResolveOutputFormat(opts)) << ", "
-                          << CodecName(opts.codec) << "]\n\n";
+                          << CodecName(opts.codec)
+                          << (opts.enableMic ? ", mic=ON" : ", mic=OFF") << "]\n\n";
                 return true;
             }
         } catch (...) {
@@ -407,13 +468,15 @@ inline bool RunInteractivePresetMenu(
                 std::cout << "\n[INFO] Selected preset: " << def.id
                           << " (" << def.label << " - " << def.summary << ") ["
                           << FormatName(ResolveOutputFormat(opts)) << ", "
-                          << CodecName(opts.codec) << "]\n\n";
+                          << CodecName(opts.codec)
+                          << (opts.enableMic ? ", mic=ON" : ", mic=OFF") << "]\n\n";
                 return true;
             }
         }
 
         std::cout << "[WARN] Invalid selection '" << input
-                  << "'. Enter a number 1-" << available.size() << ", M, C, or Q.\n";
+                  << "'. Enter a number 1-" << available.size()
+                  << ", M, C, V" << (caps.mics.size() > 1 ? ", D" : "") << ", or Q.\n";
     }
 }
 

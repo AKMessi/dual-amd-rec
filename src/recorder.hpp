@@ -3,7 +3,9 @@
 #include "amf/amf_encoder.hpp"
 #include "amf/amf_runtime.hpp"
 #include "audio/aac_encoder.hpp"
+#include "audio/audio_mixer.hpp"
 #include "audio/wasapi_capture.hpp"
+#include "audio/wasapi_mic_capture.hpp"
 #include "capture/desktop_capture.hpp"
 #include "common/cli_options.hpp"
 #include "common/frame_pool.hpp"
@@ -11,6 +13,7 @@
 #include "gpu/gpu_enumerator.hpp"
 #include "mux/mkv_muxer.hpp"
 #include "mux/mp4_muxer.hpp"
+#include "net/rtmp_publisher.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -29,8 +32,15 @@ struct RecordingSummary {
     uint64_t droppedFrames = 0;
     uint64_t accessLostRecoveries = 0;
     uint64_t audioFrames = 0;
+    uint64_t micFrames = 0;
     double avgCopyMapMs = 0.0;
     uint64_t outputBytes = 0;
+
+    bool streamed = false;
+    std::string streamEndpointMasked;
+    uint64_t streamBytesSent = 0;
+    uint64_t streamDroppedVideo = 0;
+    uint32_t streamReconnects = 0;
 };
 
 class RecordingSession {
@@ -60,11 +70,24 @@ public:
     bool IsRunning() const { return running_; }
     double ElapsedSeconds() const;
 
+    // Live F10 toggle: mutes/unmutes active mic, or hot-enables mic mid-recording if desktop audio is active.
+    bool ToggleMic(std::string& statusMsgOut);
+    bool IsMicActive() const { return micActive_; }
+    bool IsMicMuted() const { return audioMixer_.IsMicMuted(); }
+    bool IsStreaming() const { return streaming_; }
+
 private:
     bool running_ = false;
+    bool streaming_ = false;
+    bool saveLocalFile_ = true;
     bool rawOnly_ = false;
     bool useMp4_ = false;
     bool audioActive_ = false;
+    bool desktopAudioActive_ = false;
+    bool micActive_ = false;
+    std::optional<uint32_t> micDeviceIndex_;
+    float micGainDb_ = 0.0f;
+    std::atomic<bool> muxerReady_{ false };
     VideoCodec codec_ = VideoCodec::HEVC;
     std::string outputPath_;
     std::wstring outputDirWide_;
@@ -77,14 +100,18 @@ private:
     int64_t lastTelemetry100ns_ = 0;
     uint64_t prevCapFrames_ = 0;
     uint64_t prevEncFrames_ = 0;
+    uint64_t prevStreamBytes_ = 0;
 
     Nv12FramePool framePool_;
     Nv12FrameQueue frameQueue_;
 
     std::unique_ptr<DesktopCapture> capture_;
     std::unique_ptr<AmfEncoder> encoder_;
+    AudioMixer audioMixer_;
     std::unique_ptr<WasapiLoopbackCapture> audio_;
+    std::unique_ptr<WasapiMicCapture> mic_;
     std::unique_ptr<AacEncoder> aacEncoder_;
+    std::unique_ptr<RtmpPublisher> rtmpPublisher_;
     std::unique_ptr<MkvMuxer> mkvMuxer_;
     std::unique_ptr<Mp4Muxer> mp4Muxer_;
 

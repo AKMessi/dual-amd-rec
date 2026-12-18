@@ -34,8 +34,10 @@ enum class OutputFormat {
 struct CliOptions {
     bool showHelp = false;
     bool listGpus = false;
+    bool listMics = false;
     bool listPresets = false;
     bool interactiveMenu = false;
+    bool streamMenu = false;
     bool probe = false;
 
     std::optional<uint32_t> captureGpuIndex;
@@ -51,7 +53,13 @@ struct CliOptions {
     uint32_t fps = 60;
 
     int32_t qp = 20;                     // Default CQP (I=qp-2, P=qp)
-    std::optional<uint32_t> bitrateKbps; // When set, switches to Peak-Constrained VBR + VBAQ
+    std::optional<uint32_t> bitrateKbps; // When set, switches to Peak-Constrained VBR + VBAQ (or CBR with --cbr)
+    bool useCbr = false;                 // Strict CBR mode (auto-enabled for live streaming)
+
+    // Live RTMP / RTMPS streaming (YouTube Live HEVC Enhanced RTMP or H.264 RTMP)
+    std::string streamUrl;
+    std::string streamKey;
+    bool alsoRecord = false;             // Simultaneous local MKV/MP4 save alongside live stream
 
     bool captureCursor = true;
     bool enableDither = true;
@@ -59,6 +67,10 @@ struct CliOptions {
     OutputFormat outputFormat = OutputFormat::Auto;
     bool rawOnly = false;
     bool noAudio = false;
+    bool enableMic = false;
+    bool micStartMuted = false;
+    std::optional<uint32_t> micDeviceIndex;
+    float micGainDb = 0.0f;
     bool waitHotkey = false;
     bool testPattern = false;
     uint32_t durationSeconds = 0; // 0 = record until F9 or Ctrl+C
@@ -107,13 +119,19 @@ inline const char* FormatName(OutputFormat fmt) {
     return fmt == OutputFormat::Mp4 ? "mp4" : "mkv";
 }
 
+inline bool IsStreaming(const CliOptions& opts) {
+    return !opts.streamUrl.empty();
+}
+
 inline void PrintUsage(std::ostream& os = std::cout) {
     os << "DualAMDRec - Zero-Compositor, Zero-Hook Dual-AMD Windows 11 Game Recorder\n"
        << "Usage: DualAMDRec [options]\n\n"
        << "Discovery & Presets:\n"
        << "  --list-gpus              Enumerate DXGI adapters, displays (with max modes), and selected GPUs\n"
+       << "  --list-mics              Enumerate active Windows microphones (WASAPI capture endpoints)\n"
        << "  --list-presets           Detect display + encoder support and list available recording presets\n"
        << "  --menu, --interactive    Launch interactive preset selector (shows only supported resolutions)\n"
+       << "  --stream-menu            Launch interactive YouTube Live streaming wizard (with mic & optional local save)\n"
        << "  --preset-id <id>         Use a named preset (720p60, 1080p30, 1080p50, 1080p50-vbr, 1080p60,\n"
        << "                           1080p60-vbr, 1080p60-ultra, 1440p30, 1440p60, 1440p60-cqp, 4k30, 4k60)\n"
        << "  --probe                  Run encode GPU AMF capability & init self-test\n"
@@ -130,6 +148,7 @@ inline void PrintUsage(std::ostream& os = std::cout) {
        << "  --height <px>            Output height (even, 0 = native capture height)\n"
        << "  --qp <0..51>             Constant QP value for CQP mode (default: 20; I-frames use qp-2)\n"
        << "  --bitrate <kbps>         Enable Peak-Constrained VBR + VBAQ at target bitrate in kbps\n"
+       << "  --cbr                    Use strict Constant Bitrate (CBR, auto-enabled when streaming)\n"
        << "  --no-cursor              Disable GPU hardware mouse cursor compositing\n"
        << "  --no-dither              Disable sub-LSB ordered Bayer dithering on Y luma plane\n"
        << "  --allow-upscale          Allow output resolution higher than active capture display\n\n"
@@ -138,9 +157,17 @@ inline void PrintUsage(std::ostream& os = std::cout) {
        << "  -o, --output <path>      Output file path (default: auto timestamped .mkv/.mp4 or .h265/.h264)\n"
        << "  --raw-only               Write raw Annex-B elementary stream (.h265/.h264) without container/audio\n"
        << "  --no-audio               Disable WASAPI desktop audio loopback capture\n"
+       << "  --mic                    Enable lightweight WASAPI microphone capture & live mix (F10 mute/unmute)\n"
+       << "  --mic-muted              Start with microphone capture initialized in muted state (press F10 to unmute)\n"
+       << "  --mic-device <idx>       Select microphone index from --list-mics (implies --mic; default: Windows default)\n"
+       << "  --mic-gain <dB>          Microphone gain adjustment in dB (-24..+24, default: 0)\n"
        << "  --wait-hotkey            Wait for F9 hotkey before starting the first recording\n"
        << "  --duration <sec>         Automatically stop after N seconds (0 = until F9 or Ctrl+C)\n"
-       << "  --test-pattern           Render animated 1080p BGRA pattern on capture GPU (pipeline self-test)\n";
+       << "  --test-pattern           Render animated 1080p BGRA pattern on capture GPU (pipeline self-test)\n\n"
+       << "Live Streaming (YouTube / RTMP / RTMPS):\n"
+       << "  --stream-url <url>       RTMP/RTMPS ingest URL (e.g. rtmp://a.rtmp.youtube.com/live2)\n"
+       << "  --stream-key <key>       Stream key (or set YOUTUBE_STREAM_KEY env var; never printed in logs)\n"
+       << "  --also-record            Also save a local MKV/MP4 copy simultaneously while streaming\n";
 }
 
 inline bool ParseCliOptions(int argc, char** argv, CliOptions& opts, std::string& errorOut) {
@@ -172,10 +199,14 @@ inline bool ParseCliOptions(int argc, char** argv, CliOptions& opts, std::string
             opts.showHelp = true;
         } else if (arg == "--list-gpus") {
             opts.listGpus = true;
+        } else if (arg == "--list-mics") {
+            opts.listMics = true;
         } else if (arg == "--list-presets") {
             opts.listPresets = true;
         } else if (arg == "--menu" || arg == "--interactive") {
             opts.interactiveMenu = true;
+        } else if (arg == "--stream-menu") {
+            opts.streamMenu = true;
         } else if (arg == "--preset-id") {
             if (i + 1 >= argc) {
                 errorOut = "Missing value for --preset-id";
@@ -276,6 +307,22 @@ inline bool ParseCliOptions(int argc, char** argv, CliOptions& opts, std::string
                 return false;
             }
             opts.bitrateKbps = v;
+        } else if (arg == "--cbr") {
+            opts.useCbr = true;
+        } else if (arg == "--stream-url") {
+            if (i + 1 >= argc) {
+                errorOut = "Missing value for --stream-url";
+                return false;
+            }
+            opts.streamUrl = argv[++i];
+        } else if (arg == "--stream-key") {
+            if (i + 1 >= argc) {
+                errorOut = "Missing value for --stream-key";
+                return false;
+            }
+            opts.streamKey = argv[++i];
+        } else if (arg == "--also-record") {
+            opts.alsoRecord = true;
         } else if (arg == "--format") {
             if (i + 1 >= argc) {
                 errorOut = "Missing value for --format";
@@ -306,6 +353,33 @@ inline bool ParseCliOptions(int argc, char** argv, CliOptions& opts, std::string
             opts.rawOnly = true;
         } else if (arg == "--no-audio") {
             opts.noAudio = true;
+        } else if (arg == "--mic") {
+            opts.enableMic = true;
+            opts.micStartMuted = false;
+        } else if (arg == "--mic-muted") {
+            opts.enableMic = true;
+            opts.micStartMuted = true;
+        } else if (arg == "--mic-device") {
+            uint32_t v = 0;
+            if (!parseUint(i, "--mic-device", v)) return false;
+            opts.micDeviceIndex = v;
+            opts.enableMic = true;
+        } else if (arg == "--mic-gain") {
+            if (i + 1 >= argc) {
+                errorOut = "Missing value for --mic-gain";
+                return false;
+            }
+            try {
+                float db = std::stof(argv[++i]);
+                if (db < -24.0f || db > 24.0f) {
+                    errorOut = "--mic-gain must be between -24 and +24 dB.";
+                    return false;
+                }
+                opts.micGainDb = db;
+            } catch (...) {
+                errorOut = std::string("Invalid number for --mic-gain: ") + argv[i];
+                return false;
+            }
         } else if (arg == "--wait-hotkey") {
             opts.waitHotkey = true;
         } else if (arg == "--test-pattern") {
@@ -321,6 +395,34 @@ inline bool ParseCliOptions(int argc, char** argv, CliOptions& opts, std::string
     if ((opts.width == 0) != (opts.height == 0)) {
         errorOut = "Specify both --width and --height together, or omit both for native resolution.";
         return false;
+    }
+
+    if (!opts.streamUrl.empty()) {
+        opts.useCbr = true;
+        if (!opts.outputPath.empty()) {
+            opts.alsoRecord = true;
+        }
+        if (!opts.bitrateKbps.has_value()) {
+            if (opts.width >= 3840) {
+                opts.bitrateKbps = 20000u;
+            } else if (opts.width >= 2560) {
+                opts.bitrateKbps = 15000u;
+            } else if (opts.width > 0 && opts.width <= 1280) {
+                opts.bitrateKbps = 4500u;
+            } else if (opts.fps <= 30) {
+                opts.bitrateKbps = 4500u;
+            } else {
+                opts.bitrateKbps = 8000u;
+            }
+        }
+        if (opts.streamKey.empty()) {
+            char* envKey = nullptr;
+            size_t envLen = 0;
+            if (_dupenv_s(&envKey, &envLen, "YOUTUBE_STREAM_KEY") == 0 && envKey != nullptr) {
+                opts.streamKey = envKey;
+                free(envKey);
+            }
+        }
     }
 
     // Vega 8 VCN 1.0 sustains 100+ fps @ 1440p on HEVC 'quality', whereas AVC caps lower;

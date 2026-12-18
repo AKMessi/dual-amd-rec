@@ -14,4 +14,9 @@ release_stage/
 *.ilk
 *.obj
 *.exe
+.youtube_key
+*.youtube_key
+*youtube_key*
+youtubekey*
+.youtubekey*
 CMakeUserPresets.json

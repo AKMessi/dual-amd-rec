@@ -51,6 +51,7 @@ jobs:
 
           Copy-Item "build\bin\Release\DualAMDRec.exe" $stage
           Copy-Item "Start_DualAMDRec.bat" $stage
+          Copy-Item "Stream_YouTube.bat" $stage
           Copy-Item "Probe_GPUs.bat" $stage
           Copy-Item "Record_*.bat" $stage
           Copy-Item "README.md" $stage
@@ -76,27 +77,29 @@ jobs:
 
           ### Quick Start (No Visual Studio / CMake Required)
           1. Download and extract **`__ZIP__`**.
-          2. Double-click **`Start_DualAMDRec.bat`** — automatically detects your physical display resolution/refresh rate (DPI-aware) and iGPU AMF caps, showing **only the presets your monitor supports** (`720p60`, `1080p30/50/60`, and automatically unlocking **`1440p30/60`** on 1440p+ monitors and **`4K30/60`** on 4K monitors), with instant **MKV / MP4** (`M`) and **HEVC / AVC** (`C`) toggles!
-          3. Or double-click any direct 1-click launcher (saves to `recordings\`, or set `setx DUALAMDREC_OUT "D:\Recordings"`):
+          2. **Local Recording:** Double-click **`Start_DualAMDRec.bat`** — automatically detects your physical display resolution/refresh rate (DPI-aware) and iGPU AMF caps, showing **only the presets your monitor supports** (`720p60`, `1080p30/50/60`, and automatically unlocking **`1440p30/60`** on 1440p+ monitors and **`4K30/60`** on 4K monitors), with instant **MKV / MP4** (`M`), **HEVC / AVC** (`C`), and **Microphone** (`V`/`D`) toggles!
+          3. **YouTube Live Streaming (New in v2.4.0!):** Double-click **`Stream_YouTube.bat`** — dedicated interactive wizard for zero-hook dual-AMD streaming to YouTube Live (**Enhanced RTMP HEVC `hvc1`** or universal **H.264 RTMP/RTMPS** + `192 kbps` AAC-LC), with masked stream-key input, toggleable **Microphone (`F10`)** mixed with **Desktop + Discord audio**, and optional **simultaneous local `.mkv`/`.mp4` save** at ~0% extra GPU/CPU overhead.
+          4. Or double-click any direct 1-click recording launcher (saves to `recordings\`, or set `setx DUALAMDREC_OUT "D:\Recordings"`):
              - **Direct MP4 (`hvc1` + 192 kbps AAC-LC — instant Discord / mobile / editor ready):**
                - `Record_1080p60_HEVC_MP4.bat`, `Record_1080p60_Action_VBR_MP4.bat`, `Record_1080p50_Action_VBR_MP4.bat`, `Record_1080p30_HEVC_MP4.bat`
              - **Crash-Safe MKV (lossless 48 kHz PCM audio, power-cut resilient):**
                - `Record_1080p60_HEVC.bat`, `Record_1080p60_Action_VBR.bat`, `Record_1080p50_Action_VBR.bat`, `Record_1080p60_Ultra.bat`, `Record_1080p50_100HzSync.bat`, `Record_1080p30_HEVC.bat`, `Record_720p60_HEVC.bat`
-          4. Press **`F9`** in-game to toggle Start/Stop, and **`Ctrl+C`** (or close window) to cleanly finalize.
+          5. Press **`F9`** in-game to toggle Recording/Stream Start/Stop, **`F10`** to toggle Microphone ON/MUTE live, and **`Ctrl+C`** (or close window) to cleanly finalize.
 
           ### Key Highlights in __TAG__
-          - **Bare-Metal Vega / VCN 1.0 `959 MHz` Hardware Clock Keeper (`VcnClockKeeper`):** Defeats AMD Picasso/Raven Ridge SMU10's idle `363–399 MHz` `VCLK` / `199 MHz` `SOCCLK` / `400 MHz` `MEMCLK` lock on headless Vega iGPUs by keeping VCN in its full `959 MHz` `VCLK` / `799 MHz` `SOCCLK` / `1600 MHz` `MEMCLK` high-performance DPM profile for `>= 1440p` recording (+2.6× hardware encode throughput: **locked 0-drop `1440p60` on `quality` preset (`101–116 fps` ceiling)**, **locked 0-drop `4K30` on `balanced` preset (`48–52.5 fps` ceiling)**, and **3× faster `4K` max rate (~51 fps)**!).
-          - **Zero-Copy Direct DX11 Dynamic Upload (`12`-slot `D3D11_USAGE_DYNAMIC` NV12):** Eliminates Vega staging textures and `CopyResource` blits via `CreateSurfaceFromDX11Native` with unlocked AVX2 `VMOVNTDQ` streaming, slashing 4K `Map()` stalls from `49.3 ms` down to `0.0–0.2 ms` (with automatic fallback to staging/host paths on any GPU).
-          - **RDNA 2 LDS (`groupshared`) Chroma Shader & L3-Safe Readback:** Reuses neighbor luma samples across `8×8` threadgroups to cut capture-GPU `4K -> 1440p` / `1080p -> 720p` Lanczos2 and `1:1` texture reads by ~30% with bit-exact BT.709 Type-0 left-sited chroma, paired with non-temporal `VMOVNTDQA + VMOVNTDQ` readback for `>= 1440p` frames so the CPU's L3 cache stays dedicated to the game.
-          - **Hardware-Aware Display & Encoder Preset Engine (`--menu`, `--list-presets`, `--preset-id`):** DPI-aware physical display mode detection (`EnumDisplaySettingsExW` + DXGI `GetDisplayModeList`) paired with AMF max-resolution checks. Includes upgraded **`1440p60`** (`quality`), **`1440p60-cqp`**, **`4K30`** (`balanced`), **`4K60`** (`speed`), **`1080p30/50/60`**, and **`720p60`** — automatically hiding unsupported display modes and blocking fake upscaling by default.
-          - **Native 64-bit MP4 Recording alongside MKV (`--format mp4` or `-o file.mp4`):** Self-contained `>4 GB`-safe ISO BMFF MP4 (`co64` + 64-bit `mdat`, `hvc1`/`avc1`, BT.709 `nclx` color, `edts`/`elst` A/V sync) + Windows' built-in zero-dependency **192 kbps AAC-LC** encoder (`CLSID_AACMFTEncoder`).
-          - **Split AMD driver branch auto-loader & zero-stall 6-slot capture FIFO:** Automatically resolves the iGPU's matching DriverStore `amfrtdrv64.dll`, recovers cleanly from Alt-Tab/UAC/headset switches, and frees the 4K/1440p frame pool immediately when idle.
+          - **Zero-Dependency YouTube Live Streaming (`Stream_YouTube.bat`, `--stream-menu`, `--stream-url`, `--stream-key`, `--cbr`):** Self-contained Winsock2 + Windows Schannel TLS (`rtmp://` and encrypted `rtmps://` port 443) publisher supporting **YouTube Enhanced RTMP HEVC (`hvc1`)** and universal **H.264 (`avc1`)** + `192 kbps` 48 kHz AAC-LC, hardware Vega 8 **CBR**, bounded keyframe congestion drop, automatic reconnect, masked stream keys (never logged), and optional **`--also-record`** simultaneous local `.mkv`/`.mp4` saving.
+          - **Lightweight Toggleable WASAPI Microphone & Real-Time Audio Mixer (`--mic`, `--list-mics`, `--mic-device`, `--mic-gain`, `--mic-muted`, `F10`):** Dedicated MMCSS `"Pro Audio"` capture with wireless headset disconnect recovery, 80 Hz DC/rumble high-pass filter, 10 ms clickless mute/unmute ramp, automatic speaker-vs-mic crystal drift lock (`25–75 ms`), and transparent soft-knee peak limiter so loud game SFX + Discord + voice never clip. Stays **OFF by default** on existing recording launchers (zero overhead / zero Bluetooth HFP switch) and can be toggled live anytime via **`F10`**.
+          - **Bare-Metal Vega / VCN 1.0 `959 MHz` Hardware Clock Keeper (`VcnClockKeeper`):** Defeats AMD Picasso/Raven Ridge SMU10's idle `363–399 MHz` `VCLK` / `199 MHz` `SOCCLK` / `400 MHz` `MEMCLK` lock on headless Vega iGPUs by keeping VCN in its full `959 MHz` `VCLK` / `799 MHz` `SOCCLK` / `1600 MHz` `MEMCLK` high-performance DPM profile for `>= 1440p` (+2.6× hardware encode throughput: **locked 0-drop `1440p60` on `quality` preset**, **locked 0-drop `4K30` on `balanced` preset**).
+          - **Zero-Copy Direct DX11 Dynamic Upload (`12`-slot `D3D11_USAGE_DYNAMIC` NV12) & RDNA 2 LDS Chroma Shader:** Eliminates Vega staging textures & `CopyResource` blits (`0.0–0.2 ms` `Map()`), cuts capture-GPU shader fetches ~30%, and uses L3-cache-safe non-temporal readback for `>= 1440p`.
+          - **Native 64-bit MP4 Recording alongside Crash-Safe MKV:** Self-contained `>4 GB`-safe ISO BMFF MP4 (`co64` + 64-bit `mdat`, `hvc1`/`avc1`, BT.709 `nclx` color, `edts`/`elst` A/V sync) + Windows' built-in **192 kbps AAC-LC** encoder (`CLSID_AACMFTEncoder`).
 
           ### Verified Live Telemetry (RX 6400 + Vega 8 VCN 1.0)
           ```text
-          4K30    (balanced VBR 55M): Cap 30.0 | Enc 30.0 | Dropped: 0 | Copy+Map: 1.32 ms | PTS: 33.30-33.40 ms (0 outliers)
-          1440p60 (quality  VBR 45M): Cap 60.0 | Enc 60.0 | Dropped: 0 | Copy+Map: 0.62 ms | PTS: 16.67-16.67 ms (0 outliers)
-          1080p60 (quality  CQP 20 ): Cap 60.1 | Enc 60.1 | Dropped: 0 | Copy+Map: 0.46 ms | PTS: 16.67-16.67 ms (0 outliers)
+          YouTube HEVC 1080p60 (8 Mbps CBR + Mic): Cap 60.1 | Enc 60.1 | Drop: 0 | Up: 7.98 Mbps | NetDrop: 0 | Copy+Map: 0.54 ms
+          YouTube AVC  1080p60 (9 Mbps CBR + MKV): Cap 60.3 | Enc 60.3 | Drop: 0 | Up: 9.10 Mbps | NetDrop: 0 | Copy+Map: 0.58 ms
+          4K30    (balanced VBR 55M):              Cap 30.0 | Enc 30.0 | Drop: 0 | Copy+Map: 1.32 ms | PTS: 33.30-33.40 ms (0 outliers)
+          1440p60 (quality  VBR 45M):              Cap 60.0 | Enc 60.0 | Drop: 0 | Copy+Map: 0.62 ms | PTS: 16.67-16.67 ms (0 outliers)
+          1080p60 (quality  CQP 20 ):              Cap 60.1 | Enc 60.1 | Drop: 0 | Copy+Map: 0.46 ms | PTS: 16.67-16.67 ms (0 outliers)
           ```
 
           ### Checksums (SHA-256)

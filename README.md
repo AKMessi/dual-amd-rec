@@ -1,8 +1,8 @@
-# DualAMDRec v2.3
+# DualAMDRec v2.4
 
-Lightweight, zero-compositor, zero-hook Windows 11 x64 game recorder built in C++20 for dual-AMD systems—especially encoder-less RDNA 2 GPUs (**RX 6400 / RX 6500 XT**) paired with a Ryzen APU iGPU (developed & tested on **AMD Radeon RX 6400 + AMD Radeon Vega 8 / VCN 1.0**).
+Lightweight, zero-compositor, zero-hook Windows 11 x64 game recorder & YouTube Live streamer built in C++20 for dual-AMD systems—especially encoder-less RDNA 2 GPUs (**RX 6400 / RX 6500 XT**) paired with a Ryzen APU iGPU (developed & tested on **AMD Radeon RX 6400 + AMD Radeon Vega 8 / VCN 1.0**).
 
-## Architecture (v2.3 Bare-Metal 4K / 1440p Zero-Copy & VCN 959 MHz Pipeline)
+## Architecture (v2.4 Bare-Metal 4K/1440p Zero-Copy, Live Mic Mixer & YouTube RTMP/RTMPS)
 
 ```
 RX 6400 (Capture GPU, Primary Output)
@@ -31,15 +31,18 @@ Vega 8 iGPU (Encode GPU, VCN 1.0)
   └── Async SubmitInput + QueryOutput threads
         └── HEVC Main / AVC High, QUALITY/BALANCED/SPEED presets, 2-ref frames, I-frame QP = QP-2, VBAQ (VBR)
           │
-          ├── + Dedicated WASAPI Loopback Thread (48 kHz 16-bit stereo PCM, 4-point Catmull-Rom cubic
-          │     resampler, continuous sample-counted clock with 25 ms drift guard)
-          │     └── Built-in Windows Media Foundation AAC-LC Encoder (192 kbps stereo, used for MP4)
+          ├── + Dedicated WASAPI Loopback Thread (48 kHz 16-bit stereo PCM — captures Game + Discord)
+          │     + Optional Toggleable WASAPI Microphone Thread (F10 live clickless mute, 80 Hz HPF, drift-locked
+          │       soft-limiting AudioMixer, OFF by default on recording launchers)
+          │     └── Built-in Windows Media Foundation AAC-LC Encoder (192 kbps stereo, used for MP4 & RTMP)
           ▼
-Self-Contained Dual-Container Muxers (Dedicated Async Disk Writer Thread, 512 KiB Buffer)
+Self-Contained Dual-Container Muxers & Live RTMP/RTMPS Publisher (Zero External DLLs)
   ├── MKV (.mkv, default): Crash-safe Matroska (0.1 ms TimestampScale, unknown-size Segment, per-keyframe
   │     flushed Clusters, lossless 48 kHz PCM audio, SeekHead + Cues + Duration patched on clean stop)
-  └── MP4 (.mp4, --format mp4): 64-bit ISO BMFF (>4 GB safe co64 + largesize mdat), universal hvc1/avc1 +
-        BT.709 nclx colr + pasp + 192 kbps AAC-LC (mp4a/esds) + edts/elst A/V sync — instant edit/share ready
+  ├── MP4 (.mp4, --format mp4): 64-bit ISO BMFF (>4 GB safe co64 + largesize mdat), universal hvc1/avc1 +
+  │     BT.709 nclx colr + pasp + 192 kbps AAC-LC (mp4a/esds) + edts/elst A/V sync — instant edit/share ready
+  └── Live Stream (Stream_YouTube.bat / --stream-url): Native Winsock2 + Windows Schannel TLS (rtmp/rtmps),
+        YouTube Enhanced RTMP HEVC (hvc1) + H.264 (avc1) CBR + 192 kbps AAC-LC + optional simultaneous local save
 ```
 
 ### Split-Driver-Branch Dual-AMD Support
@@ -55,7 +58,7 @@ On Windows 11, RX 6400 (RDNA 2, `32.0.x` driver branch) and Vega 8 (Polaris/Vega
 
 ## Quick Start (Ready to Record)
 
-**No Visual Studio or CMake needed:** grab the ready-to-run ~700 KB standalone binary + launchers from [**Releases (latest `win64.zip`)**](https://github.com/AKMessi/dual-amd-rec/releases/latest), unzip anywhere, and double-click **`Start_DualAMDRec.bat`**.
+**No Visual Studio or CMake needed:** grab the ready-to-run ~936 KB standalone binary + launchers from [**Releases (latest `win64.zip`)**](https://github.com/AKMessi/dual-amd-rec/releases/latest), unzip anywhere, and double-click **`Start_DualAMDRec.bat`** (for recording) or **`Stream_YouTube.bat`** (for YouTube Live streaming).
 
 ### Recommended: Smart Hardware-Aware Launcher (`Start_DualAMDRec.bat`)
 Double-click **`Start_DualAMDRec.bat`** to auto-detect your active physical display resolution/refresh rate (DPI-aware, immune to Windows scaling) and your iGPU's AMF hardware encoder caps, showing **only the presets your system supports**:
@@ -64,6 +67,14 @@ Double-click **`Start_DualAMDRec.bat`** to auto-detect your active physical disp
 - **Automatically unlocked ONLY on `1440p+` displays:** `1440p30` (CQP 20, L5.0), `1440p60` (45 Mbps VBR + VBAQ, `quality`, 0-drop on Vega 8, L5.0), and `1440p60-cqp` (CQP 20, `quality`, L5.0)
 - **Automatically unlocked ONLY on `4K` displays:** `4k30` (55 Mbps VBR + VBAQ, `balanced`, locked 0-drop on Vega 8, L5.0) and `4k60` (80 Mbps VBR + VBAQ, `speed`, L5.1 — ~51 fps silicon ceiling on VCN 1.0, full 60 fps on VCN 2.0+)
 - Toggle **MKV / MP4** (`M`) and **HEVC / AVC** (`C`) right inside the menu, and pick any preset by number or ID. If a 1440p/4K monitor is currently set lower in Windows Display Settings, DualAMDRec detects the panel max and tells you instead of silently upscaling.
+
+### YouTube Live Streaming Launcher (`Stream_YouTube.bat`)
+Double-click **`Stream_YouTube.bat`** for a dedicated YouTube Live wizard completely separate from your recording launchers:
+- **YouTube Enhanced RTMP HEVC (`hvc1`) & Universal H.264 (`avc1`):** Presets for `1080p60` (`8,000` / `6,000` / `9,000 kbps`), `720p60` (`4,500 kbps`), `1080p30` (`4,500 kbps`), plus `1440p60` (`15,000 kbps`) and `4K30` (`20,000 kbps`) on supported displays — all in strict Vega 8 hardware **CBR** + `192 kbps` AAC-LC.
+- **Hidden Stream Key Input:** Paste/type your YouTube stream key (`[K]`) with console echo disabled (safe while screen-sharing on Discord) and optional local save to gitignored `.youtube_key`. Never printed in logs.
+- **Toggleable Microphone (`[V]` / `[D]` / `[G]` / live `F10`):** Mixes your microphone cleanly with desktop + Discord audio (80 Hz rumble HPF, 10 ms clickless mute/unmute, automatic clock-drift lock, soft-knee peak limiter).
+- **Optional Simultaneous Local Save (`[R]`):** Stream-only (0 disk I/O), or save a local crash-safe `.mkv` or `.mp4` copy at the same time with virtually zero extra GPU/CPU overhead.
+- **RTMP & Encrypted RTMPS (`[T]`):** Switch between standard TCP (`rtmp://`, port 1935) and Windows Schannel TLS (`rtmps://`, port 443), or enter any custom RTMP/RTMPS URL (`[U]`, e.g. Twitch/Kick).
 
 ### Direct 1-Click Preset Launchers
 Pre-configured launchers save timestamped `.mkv` or `.mp4` files into `recordings\` by default (set the `DUALAMDREC_OUT` environment variable, e.g. `setx DUALAMDREC_OUT "D:\Recordings"`, to redirect all launchers to another folder or drive):
@@ -169,8 +180,9 @@ Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder init
 
 ## Controls & Live Telemetry
 
-- **`F9` (Global Hotkey):** Toggle recording stop/start from inside any game. Each toggle writes a new timestamped `.mkv` (or `_002`, `_003` suffix when `-o` is specified). Pass `--wait-hotkey` to launch idle until `F9` is pressed.
-- **`Ctrl+C`:** Clean shutdown — stops capture, drains all frames through Vega 8 AMF until `AMF_EOF`, flushes the async disk writer, writes Matroska `Cues`/`SeekHead`/`Duration`, and closes the file.
+- **`F9` (Global Hotkey):** Toggle recording or live stream stop/start from inside any game. Each recording toggle writes a new timestamped `.mkv`/`.mp4` (or `_002`, `_003` suffix when `-o` is specified). Pass `--wait-hotkey` to launch idle until `F9` is pressed.
+- **`F10` (Global Hotkey):** Toggle microphone **LIVE / MUTED** mid-game with a 10 ms clickless fade (also hot-enables mic mid-recording if you launched without `--mic` while desktop audio is active).
+- **`Ctrl+C`:** Clean shutdown — stops capture, drains all frames through Vega 8 AMF until `AMF_EOF`, gracefully disconnects RTMP (if streaming), flushes the async disk writer, writes container index metadata, and closes the file.
 - **Live Status (updated every 2 seconds):**
   ```text
   Cap FPS: 60.0 | Enc FPS: 60.0 | Dropped: 0 | Copy+Map: 0.40 ms | Output: 18.20 MB
@@ -181,8 +193,10 @@ Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder init
 | Flag | Default | Description |
 |---|---|---|
 | `--list-gpus` | off | Enumerate DXGI adapters, displays (active + max supported modes), and selected GPUs |
+| `--list-mics` | off | Enumerate active Windows microphones (WASAPI capture endpoints) |
 | `--list-presets` | off | Detect display & AMF encoder capabilities and list all supported presets for your monitor |
 | `--menu`, `--interactive` | off | Open interactive preset selector (shows only resolutions supported by your display) |
+| `--stream-menu` | off | Launch interactive YouTube Live streaming wizard (also launched by `Stream_YouTube.bat`) |
 | `--preset-id <id>` | off | Select a named preset (`720p60`, `1080p30`, `1080p50`, `1080p50-vbr`, `1080p60`, `1080p60-vbr`, `1080p60-ultra`, `1440p30`, `1440p60`, `1440p60-cqp`, `4k30`, `4k60`) with display-support validation |
 | `--probe` | off | Self-test encode GPU AMF HEVC & AVC caps, Init, ExtraData, and DX11 NV12 surfaces |
 | `--capture-gpu <idx>` | auto (primary output) | Override capture DXGI adapter index |
@@ -193,11 +207,19 @@ Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder init
 | `--width <px>` / `--height <px>` | native | Output NV12 resolution (even integers; enables 1-pass GPU downscale) |
 | `--filter <lanczos\|bilinear>` | `lanczos` | Downscale filter when output resolution differs from capture resolution |
 | `--qp <0..51>` | `20` | Constant QP value (`I = qp-2`, `P = qp`; default rate control) |
-| `--bitrate <kbps>` | off (CQP) | Switch to Peak-Constrained VBR (`peak = 1.5x target`, VBAQ enabled) |
+| `--bitrate <kbps>` | off (CQP) | Switch to Peak-Constrained VBR (`peak = 1.5x target`, VBAQ enabled; or strict CBR with `--cbr`) |
+| `--cbr` | off | Use strict Constant Bitrate (auto-enabled when streaming) |
 | `--format <mkv\|mp4>` | `mkv` (auto from `-o .mp4`) | Container format: crash-safe `.mkv` (PCM audio) or universal 64-bit `.mp4` (`hvc1`/`avc1` + 192 kbps AAC-LC) |
 | `-o, --output <path>` | timestamped `.mkv`/`.mp4` | Explicit output file path (ending in `.mp4` automatically selects MP4) |
 | `--raw-only` | off | Write raw Annex-B `.h265`/`.h264` elementary stream without container or audio |
 | `--no-audio` | off | Disable WASAPI desktop audio loopback |
+| `--mic` | off | Enable lightweight WASAPI microphone capture & live mix (`F10` mute/unmute) |
+| `--mic-muted` | off | Start microphone capture initialized in muted state (press `F10` to unmute live) |
+| `--mic-device <idx>` | default Windows mic | Select microphone index from `--list-mics` (implies `--mic`) |
+| `--mic-gain <dB>` | `0` | Microphone gain adjustment (`-24..+24` dB) |
+| `--stream-url <url>` | off | RTMP/RTMPS ingest URL (e.g. `rtmp://a.rtmp.youtube.com/live2` or `rtmps://a.rtmps.youtube.com/live2`) |
+| `--stream-key <key>` | `YOUTUBE_STREAM_KEY` env | Stream key (never printed or logged) |
+| `--also-record` | off | Also save a local `.mkv`/`.mp4` copy simultaneously while streaming |
 | `--no-cursor` | off | Hide GPU hardware mouse cursor overlay |
 | `--no-dither` | off | Disable 4x4 ordered Bayer luma dithering |
 | `--allow-upscale` | off | Allow recording above the active capture display resolution (blocked by default) |

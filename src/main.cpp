@@ -1,7 +1,9 @@
 #include "amf/amf_runtime.hpp"
+#include "audio/wasapi_mic_capture.hpp"
 #include "common/cli_options.hpp"
 #include "common/hr_util.hpp"
 #include "common/presets.hpp"
+#include "common/stream_menu.hpp"
 #include "gpu/gpu_enumerator.hpp"
 #include "recorder.hpp"
 
@@ -18,6 +20,7 @@
 namespace {
 
 constexpr int kHotkeyToggleId = 1;
+constexpr int kHotkeyMicToggleId = 2;
 
 std::atomic<bool> gExitRequested{ false };
 std::atomic<DWORD> gMainThreadId{ 0 };
@@ -120,16 +123,46 @@ void PrintSummary(const dualamd::RecordingSummary& s) {
         : 0.0;
 
     std::ostringstream oss;
-    oss << "Recording finalized: " << s.outputPath << "\n"
-        << "  Duration:    " << std::fixed << std::setprecision(2) << s.elapsedSeconds << " s\n"
-        << "  Video:       captured=" << s.capturedFrames << " (" << std::setprecision(1) << avgCapFps << " fps)"
-        << ", unique=" << s.uniqueFrames << " (" << uniquePct << "%)"
-        << ", encoded=" << s.encodedFrames << " (" << avgEncFps << " fps)"
-        << ", dropped=" << s.droppedFrames
-        << ", access-lost recoveries=" << s.accessLostRecoveries << "\n"
-        << "  Copy+Map:    " << std::setprecision(2) << s.avgCopyMapMs << " ms avg\n"
-        << "  Audio:       " << s.audioFrames << " PCM frames (48 kHz stereo)\n"
-        << "  Output Size: " << std::setprecision(2) << outMb << " MB (" << avgMbps << " Mbps avg)";
+    if (s.streamed) {
+        const double streamMb = static_cast<double>(s.streamBytesSent) / (1024.0 * 1024.0);
+        const double avgUpMbps = (s.elapsedSeconds > 0.05)
+            ? ((static_cast<double>(s.streamBytesSent) * 8.0) / (s.elapsedSeconds * 1'000'000.0))
+            : 0.0;
+        oss << "Live stream ended: " << s.streamEndpointMasked << "\n"
+            << "  Duration:    " << std::fixed << std::setprecision(2) << s.elapsedSeconds << " s\n"
+            << "  Video:       captured=" << s.capturedFrames << " (" << std::setprecision(1) << avgCapFps << " fps)"
+            << ", unique=" << s.uniqueFrames << " (" << uniquePct << "%)"
+            << ", encoded=" << s.encodedFrames << " (" << avgEncFps << " fps)"
+            << ", dropped=" << s.droppedFrames
+            << ", access-lost recoveries=" << s.accessLostRecoveries << "\n"
+            << "  Copy+Map:    " << std::setprecision(2) << s.avgCopyMapMs << " ms avg\n"
+            << "  Audio:       " << s.audioFrames << " PCM frames (48 kHz stereo)";
+        if (s.micFrames > 0) {
+            oss << " | Mic mixed: " << s.micFrames << " frames";
+        }
+        oss << "\n  Uploaded:    " << std::setprecision(2) << streamMb << " MB (" << avgUpMbps
+            << " Mbps avg), net-dropped=" << s.streamDroppedVideo
+            << ", reconnects=" << s.streamReconnects;
+        if (!s.outputPath.empty()) {
+            oss << "\n  Local Copy:  " << s.outputPath << " (" << std::setprecision(2) << outMb
+                << " MB, " << avgMbps << " Mbps avg)";
+        }
+    } else {
+        oss << "Recording finalized: " << s.outputPath << "\n"
+            << "  Duration:    " << std::fixed << std::setprecision(2) << s.elapsedSeconds << " s\n"
+            << "  Video:       captured=" << s.capturedFrames << " (" << std::setprecision(1) << avgCapFps << " fps)"
+            << ", unique=" << s.uniqueFrames << " (" << uniquePct << "%)"
+            << ", encoded=" << s.encodedFrames << " (" << avgEncFps << " fps)"
+            << ", dropped=" << s.droppedFrames
+            << ", access-lost recoveries=" << s.accessLostRecoveries << "\n"
+            << "  Copy+Map:    " << std::setprecision(2) << s.avgCopyMapMs << " ms avg\n"
+            << "  Audio:       " << s.audioFrames << " PCM frames (48 kHz stereo)";
+        if (s.micFrames > 0) {
+            oss << " | Mic mixed: " << s.micFrames << " frames";
+        }
+        oss << "\n"
+            << "  Output Size: " << std::setprecision(2) << outMb << " MB (" << avgMbps << " Mbps avg)";
+    }
     dualamd::LogInfo(oss.str());
 }
 
@@ -283,13 +316,17 @@ int RunRecorder(const dualamd::CliOptions& initialOpts) {
         return 1;
     }
 
-    // Validate display & encoder support for named presets, interactive menu, or explicit resolutions.
-    const bool needCapCheck = opts.interactiveMenu || !opts.presetId.empty() ||
+    // Validate display & encoder support for named presets, interactive menus, or explicit resolutions.
+    const bool needCapCheck = opts.interactiveMenu || opts.streamMenu || !opts.presetId.empty() ||
                               (!opts.testPattern && !opts.allowUpscale && (opts.width > 0 || opts.height > 0));
     if (needCapCheck) {
         const auto caps = dualamd::BuildSystemCapabilities(selected, amf);
 
-        if (opts.interactiveMenu) {
+        if (opts.streamMenu) {
+            if (!dualamd::RunInteractiveStreamMenu(caps, opts)) {
+                return 0;
+            }
+        } else if (opts.interactiveMenu) {
             if (!dualamd::RunInteractivePresetMenu(caps, opts)) {
                 return 0;
             }
@@ -360,9 +397,15 @@ int RunRecorder(const dualamd::CliOptions& initialOpts) {
     MSG initMsg{};
     PeekMessageW(&initMsg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
 
+    const bool isStreamMode = dualamd::IsStreaming(opts);
     ScopedHotkey hotkeyF9(kHotkeyToggleId, MOD_NOREPEAT, VK_F9);
-    if (hotkeyF9.IsRegistered()) {
-        dualamd::LogInfo("Controls: Press [F9] to toggle recording start/stop | [Ctrl+C] to cleanly exit.");
+    ScopedHotkey hotkeyF10(kHotkeyMicToggleId, MOD_NOREPEAT, VK_F10);
+    const std::string actionNoun = isStreamMode ? "stream" : "recording";
+    if (hotkeyF9.IsRegistered() && hotkeyF10.IsRegistered()) {
+        dualamd::LogInfo("Controls: Press [F9] to toggle " + actionNoun + " start/stop | [F10] to toggle mic ON/MUTE | [Ctrl+C] to cleanly exit.");
+    } else if (hotkeyF9.IsRegistered()) {
+        dualamd::LogInfo("Controls: Press [F9] to toggle " + actionNoun + " start/stop | [Ctrl+C] to cleanly exit.");
+        dualamd::LogWarn("Could not register global hotkey F10 (already in use by another app).");
     } else {
         dualamd::LogWarn("Could not register global hotkey F9 (already in use by another app). Use [Ctrl+C] to stop.");
     }
@@ -370,14 +413,38 @@ int RunRecorder(const dualamd::CliOptions& initialOpts) {
     dualamd::RecordingSession session;
     uint32_t takeCounter = 0;
 
+    auto updateConsoleTitle = [&]() {
+        if (!session.IsRunning()) {
+            SetConsoleTitleW(opts.enableMic
+                ? (opts.micStartMuted ? L"DualAMDRec [IDLE | Mic: MUTED]" : L"DualAMDRec [IDLE | Mic: ON]")
+                : L"DualAMDRec [IDLE]");
+        } else if (session.IsStreaming()) {
+            if (session.IsMicActive()) {
+                SetConsoleTitleW(session.IsMicMuted()
+                    ? L"DualAMDRec [LIVE STREAM | Mic: MUTED]"
+                    : L"DualAMDRec [LIVE STREAM | Mic: ON]");
+            } else {
+                SetConsoleTitleW(L"DualAMDRec [LIVE STREAM | Mic: OFF]");
+            }
+        } else if (session.IsMicActive()) {
+            SetConsoleTitleW(session.IsMicMuted()
+                ? L"DualAMDRec [REC | Mic: MUTED]"
+                : L"DualAMDRec [REC | Mic: ON]");
+        } else {
+            SetConsoleTitleW(L"DualAMDRec [REC | Mic: OFF]");
+        }
+    };
+
     auto startNewTake = [&]() -> bool {
         ++takeCounter;
-        const std::string outPath = MakeOutputPath(opts, takeCounter);
+        const bool needLocalPath = !dualamd::IsStreaming(opts) || opts.alsoRecord || !opts.outputPath.empty();
+        const std::string outPath = needLocalPath ? MakeOutputPath(opts, takeCounter) : std::string{};
         std::string startErr;
         if (!session.Start(opts, selected, captureBundle, encodeBundle, amf, outPath, startErr)) {
-            dualamd::LogError("Failed to start recording: " + startErr);
+            dualamd::LogError("Failed to start " + actionNoun + ": " + startErr);
             return false;
         }
+        updateConsoleTitle();
         return true;
     };
 
@@ -392,11 +459,13 @@ int RunRecorder(const dualamd::CliOptions& initialOpts) {
         if (!ok && !stopErr.empty()) {
             dualamd::LogError("Recording finalization error: " + stopErr);
         }
+        updateConsoleTitle();
         return ok;
     };
 
     if (opts.waitHotkey) {
-        dualamd::LogInfo("Waiting for [F9] to begin recording...");
+        updateConsoleTitle();
+        dualamd::LogInfo("Waiting for [F9] to begin " + actionNoun + " (tab into your game first, then press F9)...");
     } else {
         if (!startNewTake()) {
             return 1;
@@ -419,11 +488,37 @@ int RunRecorder(const dualamd::CliOptions& initialOpts) {
                     if (!stopActiveTake()) {
                         cleanExitOk = false;
                     }
-                    dualamd::LogInfo("Idle. Press [F9] to start a new recording, or [Ctrl+C] to exit.");
+                    dualamd::LogInfo("Idle. Press [F9] to start a new " + actionNoun + ", [F10] to toggle mic, or [Ctrl+C] to exit.");
                 } else {
                     if (!startNewTake()) {
                         cleanExitOk = false;
                     }
+                }
+            } else if (msg.message == WM_HOTKEY && msg.wParam == kHotkeyMicToggleId) {
+                if (session.IsRunning()) {
+                    std::string micStatus;
+                    const bool ok = session.ToggleMic(micStatus);
+                    std::cout << "\n";
+                    if (ok) {
+                        dualamd::LogInfo(micStatus);
+                    } else {
+                        dualamd::LogWarn(micStatus);
+                    }
+                    updateConsoleTitle();
+                } else {
+                    if (!opts.enableMic) {
+                        opts.enableMic = true;
+                        opts.micStartMuted = false;
+                        dualamd::LogInfo("Next take microphone: ON (press F10 to toggle).");
+                    } else if (!opts.micStartMuted) {
+                        opts.micStartMuted = true;
+                        dualamd::LogInfo("Next take microphone: MUTED (press F10 to toggle).");
+                    } else {
+                        opts.enableMic = false;
+                        opts.micStartMuted = false;
+                        dualamd::LogInfo("Next take microphone: OFF (press F10 to toggle).");
+                    }
+                    updateConsoleTitle();
                 }
             }
         }
@@ -499,6 +594,17 @@ int main(int argc, char** argv) {
         if (!hasSelection) {
             dualamd::LogWarn(err);
         }
+        return 0;
+    }
+
+    if (opts.listMics) {
+        std::vector<dualamd::MicDeviceInfo> mics;
+        std::string err;
+        if (!dualamd::WasapiMicCapture::EnumerateDevices(mics, err)) {
+            dualamd::LogError(err);
+            return 1;
+        }
+        dualamd::WasapiMicCapture::PrintDeviceList(mics, opts.micDeviceIndex, std::cout);
         return 0;
     }
 
