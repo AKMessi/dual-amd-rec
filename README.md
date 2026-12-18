@@ -72,7 +72,7 @@ Double-click **`Start_DualAMDRec.bat`** to auto-detect your active physical disp
 Double-click **`Stream_YouTube.bat`** for a dedicated YouTube Live wizard completely separate from your recording launchers:
 - **YouTube Enhanced RTMP HEVC (`hvc1`) & Universal H.264 (`avc1`):** Presets for `1080p60` (`8,000` / `6,000` / `9,000 kbps`), `720p60` (`4,500 kbps`), `1080p30` (`4,500 kbps`), plus `1440p60` (`15,000 kbps`) and `4K30` (`20,000 kbps`) on supported displays — all in strict Vega 8 hardware **CBR** + `192 kbps` AAC-LC.
 - **Hidden Stream Key Input:** Paste/type your YouTube stream key (`[K]`) with console echo disabled (safe while screen-sharing on Discord) and optional local save to gitignored `.youtube_key`. Never printed in logs.
-- **Toggleable Microphone (`[V]` / `[D]` / `[G]` / live `F10`):** Mixes your microphone cleanly with desktop + Discord audio (80 Hz rumble HPF, 10 ms clickless mute/unmute, automatic clock-drift lock, soft-knee peak limiter).
+- **Toggleable Microphone & Auto-Follow Audio (`[A]` / `[V]` / `[D]` / `[G]` / live `F10`):** Independent 48 kHz master-clock mixer with separate drift-locked desktop & mic rings, auto-follow on Windows default playback/mic switches, single-sided mic centering, 80 Hz rumble HPF, 10 ms clickless mute/unmute, soft-knee peak limiter, and live `D:` / `M:` dB signal meters.
 - **Optional Simultaneous Local Save (`[R]`):** Stream-only (0 disk I/O), or save a local crash-safe `.mkv` or `.mp4` copy at the same time with virtually zero extra GPU/CPU overhead.
 - **RTMP & Encrypted RTMPS (`[T]`):** Switch between standard TCP (`rtmp://`, port 1935) and Windows Schannel TLS (`rtmps://`, port 443), or enter any custom RTMP/RTMPS URL (`[U]`, e.g. Twitch/Kick).
 
@@ -193,6 +193,7 @@ Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder init
 | Flag | Default | Description |
 |---|---|---|
 | `--list-gpus` | off | Enumerate DXGI adapters, displays (active + max supported modes), and selected GPUs |
+| `--list-audio` | off | Enumerate active Windows playback devices (Desktop / Game / Discord loopback) |
 | `--list-mics` | off | Enumerate active Windows microphones (WASAPI capture endpoints) |
 | `--list-presets` | off | Detect display & AMF encoder capabilities and list all supported presets for your monitor |
 | `--menu`, `--interactive` | off | Open interactive preset selector (shows only resolutions supported by your display) |
@@ -213,6 +214,7 @@ Before recording, verify dual-GPU detection and Vega 8 AMF hardware encoder init
 | `-o, --output <path>` | timestamped `.mkv`/`.mp4` | Explicit output file path (ending in `.mp4` automatically selects MP4) |
 | `--raw-only` | off | Write raw Annex-B `.h265`/`.h264` elementary stream without container or audio |
 | `--no-audio` | off | Disable WASAPI desktop audio loopback |
+| `--audio-device <idx>` | auto-follow Windows default | Pin playback device index from `--list-audio` |
 | `--mic` | off | Enable lightweight WASAPI microphone capture & live mix (`F10` mute/unmute) |
 | `--mic-muted` | off | Start microphone capture initialized in muted state (press `F10` to unmute live) |
 | `--mic-device <idx>` | default Windows mic | Select microphone index from `--list-mics` (implies `--mic`) |

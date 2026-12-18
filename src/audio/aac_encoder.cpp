@@ -130,9 +130,20 @@ bool AacEncoder::Initialize(uint32_t bitrateBps, std::string& errorOut) {
             }
         }
     }
-    if (audioSpecificConfig_.empty()) {
+    if (audioSpecificConfig_.size() < 2) {
         // Standard ISO 14496-3 AudioSpecificConfig for AAC-LC (objectType=2), 48 kHz (idx=3), Stereo (ch=2).
         audioSpecificConfig_ = { 0x11, 0x90 };
+    } else if (audioSpecificConfig_.size() > 2 &&
+               audioSpecificConfig_[0] == 0x11 && audioSpecificConfig_[1] == 0x90) {
+        // Trim any non-standard zero padding bytes appended by Windows HEAACWAVEINFO so FLV/RTMP
+        // receives a clean 2-byte ISO 14496-3 AudioSpecificConfig ({0x11, 0x90}).
+        bool trailingZeros = true;
+        for (size_t i = 2; i < audioSpecificConfig_.size(); ++i) {
+            if (audioSpecificConfig_[i] != 0) { trailingZeros = false; break; }
+        }
+        if (trailingZeros) {
+            audioSpecificConfig_.resize(2);
+        }
     }
 
     MFT_OUTPUT_STREAM_INFO streamInfo{};
@@ -148,6 +159,13 @@ bool AacEncoder::Initialize(uint32_t bitrateBps, std::string& errorOut) {
 
     mft->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     mft->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+
+    pcmAccum_.clear();
+    pcmAccum_.reserve(kFrameSamples * kChannels * (kBitsPerSample / 8) * 4);
+    ptsAnchored_ = false;
+    basePts100ns_ = 0;
+    submittedFrames_ = 0;
+    emittedAacFrames_ = 0;
 
     mft_ = std::move(mft);
     initialized_ = true;
@@ -228,8 +246,11 @@ bool AacEncoder::DrainOutputsLocked(const AacPacketCallback& callback) {
 
         IMFSample* produced = outBuf.pSample;
         if (produced != nullptr) {
-            LONGLONG samplePts = 0;
-            produced->GetSampleTime(&samplePts);
+            // Compute exact sample-counted AAC frame PTS (21.3333 ms per 1024-sample frame @ 48 kHz)
+            // instead of relying on Windows AAC MFT's GetSampleTime(), which can jitter or duplicate.
+            const int64_t exactPts100ns = basePts100ns_ +
+                (static_cast<int64_t>(emittedAacFrames_) * static_cast<int64_t>(kFrameSamples) * 10'000'000LL) /
+                static_cast<int64_t>(kSampleRate);
 
             Microsoft::WRL::ComPtr<IMFMediaBuffer> contigBuf;
             if (SUCCEEDED(produced->ConvertToContiguousBuffer(&contigBuf)) && contigBuf) {
@@ -238,8 +259,9 @@ bool AacEncoder::DrainOutputsLocked(const AacPacketCallback& callback) {
                 if (SUCCEEDED(contigBuf->Lock(&ptr, nullptr, &curLen)) && ptr != nullptr && curLen > 0) {
                     outputScratch_.assign(ptr, ptr + curLen);
                     contigBuf->Unlock();
+                    ++emittedAacFrames_;
                     if (callback) {
-                        callback(outputScratch_.data(), outputScratch_.size(), static_cast<int64_t>(samplePts));
+                        callback(outputScratch_.data(), outputScratch_.size(), exactPts100ns);
                     }
                 } else if (ptr != nullptr) {
                     contigBuf->Unlock();
@@ -253,22 +275,13 @@ bool AacEncoder::DrainOutputsLocked(const AacPacketCallback& callback) {
     }
 }
 
-bool AacEncoder::EncodePcm(
-    const uint8_t* pcmData,
-    size_t pcmBytes,
+bool AacEncoder::SubmitExactFrameLocked(
+    const uint8_t* frameData,
+    size_t frameBytes,
     int64_t pts100ns,
     const AacPacketCallback& callback) {
-    if (pcmData == nullptr || pcmBytes == 0) {
-        return true;
-    }
-
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!initialized_ || !mft_) {
-        return false;
-    }
-
     Microsoft::WRL::ComPtr<IMFMediaBuffer> inBuf;
-    HRESULT hr = MFCreateMemoryBuffer(static_cast<DWORD>(pcmBytes), &inBuf);
+    HRESULT hr = MFCreateMemoryBuffer(static_cast<DWORD>(frameBytes), &inBuf);
     if (FAILED(hr)) {
         return false;
     }
@@ -278,9 +291,9 @@ bool AacEncoder::EncodePcm(
     if (FAILED(hr) || dst == nullptr) {
         return false;
     }
-    std::memcpy(dst, pcmData, pcmBytes);
+    std::memcpy(dst, frameData, frameBytes);
     inBuf->Unlock();
-    inBuf->SetCurrentLength(static_cast<DWORD>(pcmBytes));
+    inBuf->SetCurrentLength(static_cast<DWORD>(frameBytes));
 
     Microsoft::WRL::ComPtr<IMFSample> inSample;
     hr = MFCreateSample(&inSample);
@@ -290,8 +303,8 @@ bool AacEncoder::EncodePcm(
     inSample->AddBuffer(inBuf.Get());
     inSample->SetSampleTime(static_cast<LONGLONG>(std::max<int64_t>(0, pts100ns)));
 
-    constexpr uint32_t kBytesPerFrame = kChannels * (kBitsPerSample / 8);
-    const int64_t numAudioFrames = static_cast<int64_t>(pcmBytes / kBytesPerFrame);
+    constexpr uint32_t kBytesPerSampleFrame = kChannels * (kBitsPerSample / 8);
+    const int64_t numAudioFrames = static_cast<int64_t>(frameBytes / kBytesPerSampleFrame);
     const int64_t dur100ns = (numAudioFrames * 10'000'000LL) / kSampleRate;
     inSample->SetSampleDuration(static_cast<LONGLONG>(dur100ns));
 
@@ -309,10 +322,74 @@ bool AacEncoder::EncodePcm(
     return DrainOutputsLocked(callback);
 }
 
+bool AacEncoder::EncodePcm(
+    const uint8_t* pcmData,
+    size_t pcmBytes,
+    int64_t pts100ns,
+    const AacPacketCallback& callback) {
+    if (pcmData == nullptr || pcmBytes == 0) {
+        return true;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_ || !mft_) {
+        return false;
+    }
+
+    if (!ptsAnchored_) {
+        basePts100ns_ = std::max<int64_t>(0, pts100ns);
+        ptsAnchored_ = true;
+    }
+
+    constexpr size_t kBytesPerSampleFrame = kChannels * (kBitsPerSample / 8);
+    constexpr size_t kExactAacFrameBytes = static_cast<size_t>(kFrameSamples) * kBytesPerSampleFrame; // 4096 bytes
+
+    // Fast path when caller already delivers exact 1024-sample AAC frames and accumulator is empty.
+    if (pcmAccum_.empty() && pcmBytes == kExactAacFrameBytes) {
+        const int64_t inPts100ns = basePts100ns_ +
+            (static_cast<int64_t>(submittedFrames_) * static_cast<int64_t>(kFrameSamples) * 10'000'000LL) /
+            static_cast<int64_t>(kSampleRate);
+        ++submittedFrames_;
+        return SubmitExactFrameLocked(pcmData, pcmBytes, inPts100ns, callback);
+    }
+
+    pcmAccum_.insert(pcmAccum_.end(), pcmData, pcmData + pcmBytes);
+    bool ok = true;
+    size_t offset = 0;
+    while (pcmAccum_.size() - offset >= kExactAacFrameBytes) {
+        const int64_t inPts100ns = basePts100ns_ +
+            (static_cast<int64_t>(submittedFrames_) * static_cast<int64_t>(kFrameSamples) * 10'000'000LL) /
+            static_cast<int64_t>(kSampleRate);
+        ++submittedFrames_;
+        if (!SubmitExactFrameLocked(pcmAccum_.data() + offset, kExactAacFrameBytes, inPts100ns, callback)) {
+            ok = false;
+            break;
+        }
+        offset += kExactAacFrameBytes;
+    }
+    if (offset > 0) {
+        pcmAccum_.erase(pcmAccum_.begin(), pcmAccum_.begin() + static_cast<ptrdiff_t>(offset));
+    }
+    return ok;
+}
+
 bool AacEncoder::Flush(const AacPacketCallback& callback) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!initialized_ || !mft_) {
         return true;
+    }
+
+    constexpr size_t kBytesPerSampleFrame = kChannels * (kBitsPerSample / 8);
+    constexpr size_t kExactAacFrameBytes = static_cast<size_t>(kFrameSamples) * kBytesPerSampleFrame;
+    if (!pcmAccum_.empty()) {
+        // Zero-pad final partial AAC frame cleanly so trailing audio isn't truncated.
+        pcmAccum_.resize(kExactAacFrameBytes, 0);
+        const int64_t inPts100ns = basePts100ns_ +
+            (static_cast<int64_t>(submittedFrames_) * static_cast<int64_t>(kFrameSamples) * 10'000'000LL) /
+            static_cast<int64_t>(kSampleRate);
+        ++submittedFrames_;
+        SubmitExactFrameLocked(pcmAccum_.data(), kExactAacFrameBytes, inPts100ns, callback);
+        pcmAccum_.clear();
     }
 
     mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);

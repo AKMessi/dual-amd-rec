@@ -49,6 +49,7 @@ public:
 private:
     void ShutdownLocked();
     bool DrainOutputsLocked(const AacPacketCallback& callback);
+    bool SubmitExactFrameLocked(const uint8_t* frameData, size_t frameBytes, int64_t pts100ns, const AacPacketCallback& callback);
 
     std::mutex mutex_;
     bool initialized_ = false;
@@ -60,6 +61,13 @@ private:
     DWORD outputBufferSize_ = 8192;
     std::vector<uint8_t> audioSpecificConfig_;
     std::vector<uint8_t> outputScratch_;
+
+    // Exact 1024-sample AAC frame accumulator + monotonic sample-counted output PTS
+    std::vector<uint8_t> pcmAccum_;
+    bool ptsAnchored_ = false;
+    int64_t basePts100ns_ = 0;
+    uint64_t submittedFrames_ = 0;
+    uint64_t emittedAacFrames_ = 0;
 
     Microsoft::WRL::ComPtr<IMFTransform> mft_;
 };

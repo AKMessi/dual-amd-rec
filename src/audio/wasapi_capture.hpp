@@ -6,23 +6,36 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <iostream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace dualamd {
 
-// Dedicated-thread WASAPI desktop audio loopback capture.
-// Converts any Windows render mix format to 48 kHz, 16-bit signed stereo PCM
-// with QPC-aligned 100ns timestamps.
+struct AudioOutputDeviceInfo {
+    uint32_t index = 0;
+    std::wstring id;
+    std::string name;
+    bool isDefault = false;
+    uint32_t sampleRate = 0;
+    uint16_t channels = 0;
+};
+
+// Dedicated-thread WASAPI desktop audio loopback capture (Game + Discord).
+// Converts any Windows render mix format to 48 kHz stereo float32 with:
+//  - Explicit playback device selection OR automatic Windows Default Device tracking (IMMNotificationClient)
+//  - Continuous silent-render keepalive refill so WDM virtual/USB drivers never stall loopback
+//  - Automatic headset disconnect/reconnect & discontinuity recovery
 class WasapiLoopbackCapture {
 public:
     static constexpr uint32_t kTargetSampleRate = 48000;
     static constexpr uint16_t kTargetChannels = 2;
     static constexpr uint16_t kTargetBitsPerSample = 16;
 
-    using AudioCallback = std::function<void(const uint8_t* pcmData, size_t byteCount, int64_t pts100ns)>;
+    using FloatAudioCallback = std::function<void(const float* stereoFrames, size_t frameCount)>;
 
     WasapiLoopbackCapture() = default;
     ~WasapiLoopbackCapture();
@@ -30,7 +43,16 @@ public:
     WasapiLoopbackCapture(const WasapiLoopbackCapture&) = delete;
     WasapiLoopbackCapture& operator=(const WasapiLoopbackCapture&) = delete;
 
-    bool Start(int64_t sessionStart100ns, AudioCallback callback, std::string& errorOut);
+    static bool EnumerateDevices(std::vector<AudioOutputDeviceInfo>& outDevices, std::string& errorOut);
+    static void PrintDeviceList(
+        const std::vector<AudioOutputDeviceInfo>& devices,
+        const std::optional<uint32_t>& selectedIndex = std::nullopt,
+        std::ostream& os = std::cout);
+
+    bool Start(
+        const std::optional<uint32_t>& deviceIndex,
+        FloatAudioCallback callback,
+        std::string& errorOut);
     void Stop();
 
     bool IsRunning() const { return running_.load(std::memory_order_acquire); }
@@ -43,9 +65,9 @@ public:
 private:
     void CaptureThreadMain();
 
-    int64_t sessionStart100ns_ = 0;
-    AudioCallback callback_;
-    QpcClock clock_;
+    std::optional<uint32_t> requestedIndex_;
+    std::wstring preferredDeviceId_;
+    FloatAudioCallback callback_;
 
     ScopedHandle stopEvent_;
     ScopedHandle readyEvent_;

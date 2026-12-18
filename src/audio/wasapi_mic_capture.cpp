@@ -1,5 +1,6 @@
 #include "audio/wasapi_mic_capture.hpp"
 #include "audio/audio_dsp.hpp"
+#include "audio/wasapi_device_watcher.hpp"
 
 #include <initguid.h>
 #include <audioclient.h>
@@ -234,6 +235,31 @@ void WasapiMicCapture::CaptureThreadMain() {
         return;
     }
 
+    ScopedHandle deviceChangeEvent(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    auto watchState = std::make_shared<WasapiDefaultDeviceWatcher::State>();
+    watchState->followDefault = !requestedIndex_.has_value();
+    watchState->wakeEvent = deviceChangeEvent.Get();
+
+    Microsoft::WRL::ComPtr<IMMNotificationClient> watcher;
+    watcher.Attach(new WasapiDefaultDeviceWatcher(eCapture, watchState));
+    const bool watcherRegistered = SUCCEEDED(enumerator->RegisterEndpointNotificationCallback(watcher.Get()));
+
+    struct WatcherCleanup {
+        IMMDeviceEnumerator* en = nullptr;
+        IMMNotificationClient* cl = nullptr;
+        bool registered = false;
+        std::shared_ptr<WasapiDefaultDeviceWatcher::State> st;
+        ~WatcherCleanup() {
+            if (st) {
+                std::lock_guard<std::mutex> lk(st->wakeMutex);
+                st->wakeEvent = nullptr;
+            }
+            if (registered && en != nullptr && cl != nullptr) {
+                en->UnregisterEndpointNotificationCallback(cl);
+            }
+        }
+    } watcherGuard{ enumerator.Get(), watcher.Get(), watcherRegistered, watchState };
+
     struct MicEndpoint {
         Microsoft::WRL::ComPtr<IAudioClient> audioClient;
         Microsoft::WRL::ComPtr<IAudioCaptureClient> captureClient;
@@ -241,6 +267,7 @@ void WasapiMicCapture::CaptureThreadMain() {
         bool useEventCallback = false;
         std::unique_ptr<WAVEFORMATEX, CoTaskMemDeleter> mixFmt;
         SrcSampleKind sampleKind = SrcSampleKind::Unsupported;
+        std::wstring deviceId;
         std::string friendlyName;
 
         void Shutdown() {
@@ -252,6 +279,7 @@ void WasapiMicCapture::CaptureThreadMain() {
             audioEvent.Reset();
             useEventCallback = false;
             mixFmt.reset();
+            deviceId.clear();
         }
     };
 
@@ -300,6 +328,7 @@ void WasapiMicCapture::CaptureThreadMain() {
             }
         }
 
+        ep.deviceId = QueryDeviceId(device.Get());
         ep.friendlyName = QueryDeviceFriendlyName(device.Get());
         if (ep.friendlyName.empty()) {
             ep.friendlyName = "Default Microphone";
@@ -386,6 +415,12 @@ void WasapiMicCapture::CaptureThreadMain() {
         }
 
         {
+            std::lock_guard<std::mutex> lk(watchState->wakeMutex);
+            watchState->watchedDeviceId = ep.deviceId;
+            watchState->defaultChanged.store(false, std::memory_order_release);
+            watchState->pinnedDeviceLost.store(false, std::memory_order_release);
+        }
+        {
             std::lock_guard<std::mutex> lk(deviceNameMutex_);
             deviceName_ = ep.friendlyName;
         }
@@ -418,92 +453,110 @@ void WasapiMicCapture::CaptureThreadMain() {
 
     while (!stopRequested_.load(std::memory_order_acquire)) {
         if (ep.useEventCallback) {
-            HANDLE handles[2] = { stopEvent_.Get(), ep.audioEvent.Get() };
-            DWORD waitRes = WaitForMultipleObjects(2, handles, FALSE, 25);
+            HANDLE handles[3] = { stopEvent_.Get(), deviceChangeEvent.Get(), ep.audioEvent.Get() };
+            DWORD waitRes = WaitForMultipleObjects(3, handles, FALSE, 25);
             if (waitRes == WAIT_OBJECT_0) {
                 break;
             }
         } else {
-            if (WaitForSingleObject(stopEvent_.Get(), 10) == WAIT_OBJECT_0) {
+            HANDLE handles[2] = { stopEvent_.Get(), deviceChangeEvent.Get() };
+            DWORD waitRes = WaitForMultipleObjects(2, handles, FALSE, 10);
+            if (waitRes == WAIT_OBJECT_0) {
                 break;
             }
         }
 
-        bool deviceLost = false;
-        for (;;) {
-            UINT32 packetFrames = 0;
-            hr = ep.captureClient->GetNextPacketSize(&packetFrames);
-            if (hr == AUDCLNT_E_DEVICE_INVALIDATED ||
-                hr == AUDCLNT_E_SERVICE_NOT_RUNNING ||
-                hr == AUDCLNT_E_ENDPOINT_CREATE_FAILED) {
-                deviceLost = true;
-                break;
-            }
-            if (FAILED(hr) || packetFrames == 0) {
-                break;
-            }
+        bool deviceLost = watchState->pinnedDeviceLost.exchange(false, std::memory_order_acq_rel);
+        bool defaultSwitched = watchState->defaultChanged.exchange(false, std::memory_order_acq_rel);
 
-            BYTE* dataPtr = nullptr;
-            UINT32 numFrames = 0;
-            DWORD flags = 0;
-            UINT64 devicePos = 0;
-            UINT64 qpcPos100ns = 0;
+        if (!deviceLost && !defaultSwitched) {
+            for (;;) {
+                UINT32 packetFrames = 0;
+                hr = ep.captureClient->GetNextPacketSize(&packetFrames);
+                if (hr == AUDCLNT_E_DEVICE_INVALIDATED ||
+                    hr == AUDCLNT_E_SERVICE_NOT_RUNNING ||
+                    hr == AUDCLNT_E_ENDPOINT_CREATE_FAILED) {
+                    deviceLost = true;
+                    break;
+                }
+                if (FAILED(hr) || packetFrames == 0) {
+                    break;
+                }
 
-            hr = ep.captureClient->GetBuffer(&dataPtr, &numFrames, &flags, &devicePos, &qpcPos100ns);
-            if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING) {
-                deviceLost = true;
-                break;
-            }
-            if (FAILED(hr)) {
-                break;
-            }
+                BYTE* dataPtr = nullptr;
+                UINT32 numFrames = 0;
+                DWORD flags = 0;
+                UINT64 devicePos = 0;
+                UINT64 qpcPos100ns = 0;
 
-            const int64_t now100ns = clock_.Now100ns();
-            const int64_t pktDuration100ns =
-                (static_cast<int64_t>(numFrames) * 10'000'000LL) / static_cast<int64_t>(ep.mixFmt->nSamplesPerSec);
+                hr = ep.captureClient->GetBuffer(&dataPtr, &numFrames, &flags, &devicePos, &qpcPos100ns);
+                if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING) {
+                    deviceLost = true;
+                    break;
+                }
+                if (FAILED(hr)) {
+                    break;
+                }
 
-            int64_t pktAbs100ns = now100ns - pktDuration100ns;
-            if (qpcPos100ns > 0) {
-                const int64_t qpcSigned = static_cast<int64_t>(qpcPos100ns);
-                if (std::llabs(now100ns - qpcSigned) < 20'000'000LL) {
-                    pktAbs100ns = qpcSigned;
+                if ((flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0) {
+                    resampler.Configure(ep.mixFmt->nSamplesPerSec, kTargetSampleRate);
+                    hpFilter.Reset();
+                }
+
+                const int64_t now100ns = clock_.Now100ns();
+                const int64_t pktDuration100ns =
+                    (static_cast<int64_t>(numFrames) * 10'000'000LL) / static_cast<int64_t>(ep.mixFmt->nSamplesPerSec);
+
+                int64_t pktAbs100ns = now100ns - pktDuration100ns;
+                if (qpcPos100ns > 0) {
+                    const int64_t qpcSigned = static_cast<int64_t>(qpcPos100ns);
+                    if (std::llabs(now100ns - qpcSigned) < 20'000'000LL) {
+                        pktAbs100ns = qpcSigned;
+                    }
+                }
+                const int64_t relPts100ns = std::max<int64_t>(0, pktAbs100ns - sessionStart100ns_);
+
+                if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == nullptr) {
+                    stereoScratch.assign(static_cast<size_t>(numFrames) * 2, 0.0f);
+                } else {
+                    DownmixMicToCenteredStereoFloat(
+                        dataPtr, numFrames, srcChannels, bytesPerSample, ep.sampleKind, stereoScratch);
+                }
+
+                ep.captureClient->ReleaseBuffer(numFrames);
+
+                resampledStereo.clear();
+                resampler.ProcessToFloat(stereoScratch, resampledStereo);
+                const size_t outFrames = resampledStereo.size() / 2;
+                if (outFrames > 0) {
+                    hpFilter.ProcessInPlace(resampledStereo.data(), outFrames);
+                    capturedFrames_.fetch_add(outFrames, std::memory_order_relaxed);
+                    callback_(resampledStereo.data(), outFrames, relPts100ns);
                 }
             }
-            const int64_t relPts100ns = std::max<int64_t>(0, pktAbs100ns - sessionStart100ns_);
-
-            if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == nullptr) {
-                stereoScratch.assign(static_cast<size_t>(numFrames) * 2, 0.0f);
-            } else {
-                DownmixToStereoFloat(dataPtr, numFrames, srcChannels, bytesPerSample, ep.sampleKind, stereoScratch);
-            }
-
-            ep.captureClient->ReleaseBuffer(numFrames);
-
-            resampledStereo.clear();
-            resampler.ProcessToFloat(stereoScratch, resampledStereo);
-            const size_t outFrames = resampledStereo.size() / 2;
-            if (outFrames > 0) {
-                hpFilter.ProcessInPlace(resampledStereo.data(), outFrames);
-                capturedFrames_.fetch_add(outFrames, std::memory_order_relaxed);
-                callback_(resampledStereo.data(), outFrames, relPts100ns);
-            }
         }
 
-        // Automatic wireless headset / USB mic disconnect recovery.
-        if (deviceLost && !stopRequested_.load(std::memory_order_acquire)) {
-            LogWarn("WASAPI microphone disconnected/changed; reconnecting...");
+        // Seamless Windows default mic switch OR wireless headset/USB mic disconnect recovery.
+        if ((deviceLost || defaultSwitched) && !stopRequested_.load(std::memory_order_acquire)) {
+            if (defaultSwitched && !deviceLost) {
+                std::cout << "\n";
+                LogInfo("Windows default microphone changed; switching mic capture...");
+            } else {
+                std::cout << "\n";
+                LogWarn("WASAPI microphone disconnected/changed; reconnecting...");
+            }
             ep.Shutdown();
             hpFilter.Reset();
             while (!stopRequested_.load(std::memory_order_acquire)) {
-                if (WaitForSingleObject(stopEvent_.Get(), 250) == WAIT_OBJECT_0) {
-                    break;
-                }
                 std::string reconnErr;
                 if (openMicEndpoint(ep, true, reconnErr)) {
                     resampler.Configure(ep.mixFmt->nSamplesPerSec, kTargetSampleRate);
                     bytesPerSample = ep.mixFmt->wBitsPerSample / 8;
                     srcChannels = ep.mixFmt->nChannels;
-                    LogInfo("WASAPI microphone reconnected -> [" + ep.friendlyName + "]");
+                    LogInfo("Microphone active -> [" + ep.friendlyName + "]");
+                    break;
+                }
+                if (WaitForSingleObject(stopEvent_.Get(), 250) == WAIT_OBJECT_0) {
                     break;
                 }
             }

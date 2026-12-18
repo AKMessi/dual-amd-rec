@@ -48,12 +48,17 @@ inline SrcSampleKind DetectSampleKind(const WAVEFORMATEX* wf) {
     return SrcSampleKind::Unsupported;
 }
 
+inline float SanitizeFloat(float v) {
+    if (!std::isfinite(v)) return 0.0f;
+    return std::clamp(v, -8.0f, 8.0f);
+}
+
 inline float ReadSampleFloat(const uint8_t* ptr, SrcSampleKind kind) {
     switch (kind) {
         case SrcSampleKind::Float32: {
             float v = 0.0f;
             std::memcpy(&v, ptr, sizeof(float));
-            return v;
+            return SanitizeFloat(v);
         }
         case SrcSampleKind::Pcm16: {
             int16_t v = 0;
@@ -79,6 +84,7 @@ inline float ReadSampleFloat(const uint8_t* ptr, SrcSampleKind kind) {
 // Transparent soft-knee limiter: 100% linear below 0.90 full-scale, smooth tanh ceiling above 0.90.
 // Prevents harsh digital clipping when loud in-game SFX and voice commentary peak simultaneously.
 inline float SoftLimitSample(float x) {
+    if (!std::isfinite(x)) return 0.0f;
     constexpr float kKnee = 0.90f;
     constexpr float kHeadroom = 1.0f - kKnee;
     const float ax = std::fabs(x);
@@ -90,9 +96,61 @@ inline float SoftLimitSample(float x) {
 }
 
 inline int16_t FloatToInt16(float x) {
+    if (!std::isfinite(x)) return 0;
     x = std::clamp(x, -1.0f, 1.0f);
     const int32_t scaled = static_cast<int32_t>(std::lrintf(x * 32767.0f));
     return static_cast<int16_t>(std::clamp(scaled, -32768, 32767));
+}
+
+// Converts microphone capture buffer to centered stereo float.
+// Automatically handles mono mics, dual-mono stereo mics, and single-sided stereo interfaces
+// (e.g., Left-only USB/XLR/virtual mics) so voice is always centered in both ears at full level.
+inline void DownmixMicToCenteredStereoFloat(
+    const uint8_t* src,
+    uint32_t numFrames,
+    uint16_t channels,
+    uint16_t bytesPerSample,
+    SrcSampleKind kind,
+    std::vector<float>& outStereo) {
+    outStereo.resize(static_cast<size_t>(numFrames) * 2);
+    const size_t frameStride = static_cast<size_t>(channels) * bytesPerSample;
+
+    if (channels <= 1) {
+        for (uint32_t i = 0; i < numFrames; ++i) {
+            const float m = ReadSampleFloat(src + static_cast<size_t>(i) * frameStride, kind);
+            outStereo[static_cast<size_t>(i) * 2 + 0] = m;
+            outStereo[static_cast<size_t>(i) * 2 + 1] = m;
+        }
+        return;
+    }
+
+    // Measure L and R peaks in this packet to detect single-sided (L-only or R-only) mic interfaces.
+    float peakL = 0.0f;
+    float peakR = 0.0f;
+    for (uint32_t i = 0; i < numFrames; ++i) {
+        const uint8_t* f = src + static_cast<size_t>(i) * frameStride;
+        const float l = ReadSampleFloat(f, kind);
+        const float r = ReadSampleFloat(f + bytesPerSample, kind);
+        peakL = std::max(peakL, std::fabs(l));
+        peakR = std::max(peakR, std::fabs(r));
+        outStereo[static_cast<size_t>(i) * 2 + 0] = l;
+        outStereo[static_cast<size_t>(i) * 2 + 1] = r;
+    }
+
+    const bool leftOnly = (peakL > 1e-4f && peakR < 1e-6f);
+    const bool rightOnly = (peakR > 1e-4f && peakL < 1e-6f);
+    for (uint32_t i = 0; i < numFrames; ++i) {
+        const float l = outStereo[static_cast<size_t>(i) * 2 + 0];
+        const float r = outStereo[static_cast<size_t>(i) * 2 + 1];
+        float m = 0.5f * (l + r);
+        if (leftOnly) {
+            m = l;
+        } else if (rightOnly) {
+            m = r;
+        }
+        outStereo[static_cast<size_t>(i) * 2 + 0] = m;
+        outStereo[static_cast<size_t>(i) * 2 + 1] = m;
+    }
 }
 
 inline void DownmixToStereoFloat(
@@ -268,10 +326,15 @@ public:
 
     void ProcessInPlace(float* stereoSamples, size_t frameCount) {
         for (size_t i = 0; i < frameCount; ++i) {
-            const float inL = stereoSamples[i * 2 + 0];
-            const float inR = stereoSamples[i * 2 + 1];
-            const float outL = alpha_ * (prevOutL_ + inL - prevInL_);
-            const float outR = alpha_ * (prevOutR_ + inR - prevInR_);
+            const float inL = SanitizeFloat(stereoSamples[i * 2 + 0]);
+            const float inR = SanitizeFloat(stereoSamples[i * 2 + 1]);
+            float outL = alpha_ * (prevOutL_ + inL - prevInL_);
+            float outR = alpha_ * (prevOutR_ + inR - prevInR_);
+            if (!std::isfinite(outL) || !std::isfinite(outR)) {
+                Reset();
+                outL = 0.0f;
+                outR = 0.0f;
+            }
             prevInL_ = inL;
             prevInR_ = inR;
             prevOutL_ = outL;

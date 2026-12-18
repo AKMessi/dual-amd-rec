@@ -34,6 +34,7 @@ enum class OutputFormat {
 struct CliOptions {
     bool showHelp = false;
     bool listGpus = false;
+    bool listAudio = false;
     bool listMics = false;
     bool listPresets = false;
     bool interactiveMenu = false;
@@ -67,6 +68,7 @@ struct CliOptions {
     OutputFormat outputFormat = OutputFormat::Auto;
     bool rawOnly = false;
     bool noAudio = false;
+    std::optional<uint32_t> audioDeviceIndex;
     bool enableMic = false;
     bool micStartMuted = false;
     std::optional<uint32_t> micDeviceIndex;
@@ -128,6 +130,7 @@ inline void PrintUsage(std::ostream& os = std::cout) {
        << "Usage: DualAMDRec [options]\n\n"
        << "Discovery & Presets:\n"
        << "  --list-gpus              Enumerate DXGI adapters, displays (with max modes), and selected GPUs\n"
+       << "  --list-audio             Enumerate active Windows playback devices (Desktop / Game / Discord audio)\n"
        << "  --list-mics              Enumerate active Windows microphones (WASAPI capture endpoints)\n"
        << "  --list-presets           Detect display + encoder support and list available recording presets\n"
        << "  --menu, --interactive    Launch interactive preset selector (shows only supported resolutions)\n"
@@ -157,6 +160,7 @@ inline void PrintUsage(std::ostream& os = std::cout) {
        << "  -o, --output <path>      Output file path (default: auto timestamped .mkv/.mp4 or .h265/.h264)\n"
        << "  --raw-only               Write raw Annex-B elementary stream (.h265/.h264) without container/audio\n"
        << "  --no-audio               Disable WASAPI desktop audio loopback capture\n"
+       << "  --audio-device <idx>     Pin playback device index from --list-audio (default: auto-follow Windows default)\n"
        << "  --mic                    Enable lightweight WASAPI microphone capture & live mix (F10 mute/unmute)\n"
        << "  --mic-muted              Start with microphone capture initialized in muted state (press F10 to unmute)\n"
        << "  --mic-device <idx>       Select microphone index from --list-mics (implies --mic; default: Windows default)\n"
@@ -199,6 +203,8 @@ inline bool ParseCliOptions(int argc, char** argv, CliOptions& opts, std::string
             opts.showHelp = true;
         } else if (arg == "--list-gpus") {
             opts.listGpus = true;
+        } else if (arg == "--list-audio") {
+            opts.listAudio = true;
         } else if (arg == "--list-mics") {
             opts.listMics = true;
         } else if (arg == "--list-presets") {
@@ -353,6 +359,10 @@ inline bool ParseCliOptions(int argc, char** argv, CliOptions& opts, std::string
             opts.rawOnly = true;
         } else if (arg == "--no-audio") {
             opts.noAudio = true;
+        } else if (arg == "--audio-device") {
+            uint32_t v = 0;
+            if (!parseUint(i, "--audio-device", v)) return false;
+            opts.audioDeviceIndex = v;
         } else if (arg == "--mic") {
             opts.enableMic = true;
             opts.micStartMuted = false;

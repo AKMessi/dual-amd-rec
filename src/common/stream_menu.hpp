@@ -180,17 +180,30 @@ inline bool RunInteractiveStreamMenu(
 
     const std::vector<float> gainSteps = { 0.0f, 3.0f, 6.0f, 9.0f, -3.0f };
 
+    auto selectedAudioLabel = [&]() -> std::string {
+        if (caps.audioOutputs.empty()) return "(no active playback device detected)";
+        if (opts.audioDeviceIndex.has_value() && *opts.audioDeviceIndex < caps.audioOutputs.size()) {
+            return "[" + std::to_string(*opts.audioDeviceIndex) + "] " + caps.audioOutputs[*opts.audioDeviceIndex].name + " (Pinned)";
+        }
+        for (const auto& a : caps.audioOutputs) {
+            if (a.isDefault) {
+                return "Auto -> " + a.name + " (follows Windows Default)";
+            }
+        }
+        return "Auto -> " + caps.audioOutputs[0].name;
+    };
+
     auto selectedMicLabel = [&]() -> std::string {
         if (caps.mics.empty()) return "(no active microphone detected)";
         if (opts.micDeviceIndex.has_value() && *opts.micDeviceIndex < caps.mics.size()) {
-            return "[" + std::to_string(*opts.micDeviceIndex) + "] " + caps.mics[*opts.micDeviceIndex].name;
+            return "[" + std::to_string(*opts.micDeviceIndex) + "] " + caps.mics[*opts.micDeviceIndex].name + " (Pinned)";
         }
         for (const auto& m : caps.mics) {
             if (m.isDefault) {
-                return "[" + std::to_string(m.index) + "] " + m.name + " (Default)";
+                return "Auto -> " + m.name + " (follows Windows Default)";
             }
         }
-        return "[0] " + caps.mics[0].name;
+        return "Auto -> " + caps.mics[0].name;
     };
 
     auto promptAndSaveKey = [&]() -> bool {
@@ -220,7 +233,7 @@ inline bool RunInteractiveStreamMenu(
 
     for (;;) {
         std::cout << "\n========================================================================\n"
-                  << " DualAMDRec v2.4.0 - YouTube Live Streamer (Zero-Hook Dual-AMD)\n"
+                  << " DualAMDRec v2.4.1 - YouTube Live Streamer (Zero-Hook Dual-AMD)\n"
                   << "========================================================================\n"
                   << " Capture GPU : " << caps.captureGpuName
                   << "  (" << caps.activeWidth << "x" << caps.activeHeight;
@@ -240,7 +253,8 @@ inline bool RunInteractiveStreamMenu(
                   << (opts.streamUrl.rfind("rtmps://", 0) == 0 ? " (TLS Encrypted)" : " (Standard TCP)")
                   << "   [T to switch, U custom]\n"
                   << " Stream Key  : " << MaskStreamKey(opts.streamKey) << "   [K to set/change]\n"
-                  << " Audio       : Desktop + Discord (48 kHz AAC-LC)\n"
+                  << " Desktop Aud : " << selectedAudioLabel()
+                  << (caps.audioOutputs.size() > 1 ? "   [A to switch]\n" : "\n")
                   << " Microphone  : ";
         if (opts.enableMic && !caps.mics.empty()) {
             std::cout << "ON  " << selectedMicLabel() << " ("
@@ -263,7 +277,9 @@ inline bool RunInteractiveStreamMenu(
         std::cout << " Hotkeys     : [F9] Start/Stop Stream  |  [F10] Live Mic ON/MUTE\n"
                   << "------------------------------------------------------------------------\n"
                   << " Pick preset [1-" << available.size()
-                  << "], [K] Key, [V] Mic" << (caps.mics.size() > 1 ? ", [D] Device" : "")
+                  << "], [K] Key"
+                  << (caps.audioOutputs.size() > 1 ? ", [A] Audio" : "")
+                  << ", [V] Mic" << (caps.mics.size() > 1 ? ", [D] MicDev" : "")
                   << ", [G] Gain, [R] Save, [T] TLS, or [Q] Quit: " << std::flush;
 
         std::string input;
@@ -306,16 +322,26 @@ inline bool RunInteractiveStreamMenu(
             }
             continue;
         }
-        if ((input == "d" || input == "D") && caps.mics.size() > 1) {
-            uint32_t currentIdx = 0;
-            if (opts.micDeviceIndex.has_value() && *opts.micDeviceIndex < caps.mics.size()) {
-                currentIdx = *opts.micDeviceIndex;
+        if ((input == "a" || input == "A") && caps.audioOutputs.size() > 1) {
+            // Cycle: Auto (follow default) -> [0] -> [1] -> ... -> Auto
+            if (!opts.audioDeviceIndex.has_value()) {
+                opts.audioDeviceIndex = 0u;
+            } else if (*opts.audioDeviceIndex + 1 < caps.audioOutputs.size()) {
+                opts.audioDeviceIndex = *opts.audioDeviceIndex + 1;
             } else {
-                for (const auto& m : caps.mics) {
-                    if (m.isDefault) { currentIdx = m.index; break; }
-                }
+                opts.audioDeviceIndex.reset();
             }
-            opts.micDeviceIndex = static_cast<uint32_t>((currentIdx + 1) % caps.mics.size());
+            continue;
+        }
+        if ((input == "d" || input == "D") && caps.mics.size() > 1) {
+            // Cycle: Auto (follow default) -> [0] -> [1] -> ... -> Auto
+            if (!opts.micDeviceIndex.has_value()) {
+                opts.micDeviceIndex = 0u;
+            } else if (*opts.micDeviceIndex + 1 < caps.mics.size()) {
+                opts.micDeviceIndex = *opts.micDeviceIndex + 1;
+            } else {
+                opts.micDeviceIndex.reset();
+            }
             opts.enableMic = true;
             opts.micStartMuted = false;
             continue;

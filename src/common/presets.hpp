@@ -1,6 +1,7 @@
 #pragma once
 
 #include "amf/amf_runtime.hpp"
+#include "audio/wasapi_capture.hpp"
 #include "audio/wasapi_mic_capture.hpp"
 #include "common/cli_options.hpp"
 #include "common/hr_util.hpp"
@@ -50,6 +51,7 @@ struct SystemCapabilities {
     bool hevcSupported = true;
     bool avcSupported = true;
 
+    std::vector<AudioOutputDeviceInfo> audioOutputs;
     std::vector<MicDeviceInfo> mics;
 };
 
@@ -150,6 +152,8 @@ inline SystemCapabilities BuildSystemCapabilities(
         caps.maxEncodeHeight = static_cast<uint32_t>(avcProbe.maxHeight);
     }
 
+    std::string audioEnumErr;
+    WasapiLoopbackCapture::EnumerateDevices(caps.audioOutputs, audioEnumErr);
     std::string micEnumErr;
     WasapiMicCapture::EnumerateDevices(caps.mics, micEnumErr);
 
@@ -234,7 +238,7 @@ inline void PrintSystemCapabilitiesAndPresets(
     const std::vector<EvaluatedPreset>& evaluated,
     std::ostream& os = std::cout) {
     os << "========================================================================\n"
-       << " DualAMDRec v2.4.0 - Hardware-Detected Recording Presets\n"
+       << " DualAMDRec v2.4.1 - Hardware-Detected Recording Presets\n"
        << "========================================================================\n"
        << " Capture GPU : " << caps.captureGpuName << "\n"
        << " Display     : " << (caps.displayDeviceName.empty() ? "(primary)" : caps.displayDeviceName)

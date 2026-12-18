@@ -32,7 +32,7 @@ struct RtmpPublisherConfig {
 
     // Optional Annex-B ExtraData from AMF Init(); live IDR parameter sets are preferred.
     std::vector<uint8_t> initialExtraData;
-    std::string encoderName = "DualAMDRec 2.4.0";
+    std::string encoderName = "DualAMDRec 2.4.1";
 };
 
 struct RtmpStatsSnapshot {
@@ -96,7 +96,7 @@ private:
     };
 
     void NetworkThreadMain();
-    void DropToNextKeyframeLocked();
+    void DropVideoAndSyncAudioLocked();
 
     RtmpPublisherConfig config_{};
     std::string host_;
@@ -112,7 +112,8 @@ private:
 
     mutable std::mutex queueMutex_;
     std::condition_variable queueCv_;
-    std::deque<QueuedPacket> queue_;
+    std::deque<QueuedPacket> videoQueue_;
+    std::deque<QueuedPacket> audioQueue_;
     bool stopRequested_ = false;
     bool initialConnectDone_ = false;
     bool initialConnectOk_ = false;

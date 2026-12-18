@@ -28,8 +28,9 @@ namespace {
 
 constexpr uint32_t kDefaultOutChunkSize = 4096;
 constexpr uint32_t kWindowAckSize = 2'500'000;
-constexpr size_t kSoftQueueLimit = 240;
-constexpr size_t kHardQueueLimit = 420;
+constexpr size_t kSoftVideoQueueLimit = 180; // ~3.0 s @ 60 fps
+constexpr size_t kHardVideoQueueLimit = 300; // ~5.0 s @ 60 fps
+constexpr size_t kHardAudioQueueLimit = 250; // ~5.3 s @ 48 kHz AAC
 
 // ---- Big-endian / Little-endian serialization helpers ----
 
@@ -502,6 +503,8 @@ public:
         sock_ = connectedSock;
         BOOL noDelay = TRUE;
         setsockopt(sock_, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
+        BOOL keepAlive = TRUE;
+        setsockopt(sock_, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char*>(&keepAlive), sizeof(keepAlive));
         int sndBuf = 1024 * 1024;
         setsockopt(sock_, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&sndBuf), sizeof(sndBuf));
         DWORD timeoutMs = 10000;
@@ -1517,7 +1520,8 @@ bool RtmpPublisher::Start(const RtmpPublisherConfig& config, std::string& errorO
 
     {
         std::lock_guard<std::mutex> lk(queueMutex_);
-        queue_.clear();
+        videoQueue_.clear();
+        audioQueue_.clear();
         stopRequested_ = false;
         initialConnectDone_ = false;
         initialConnectOk_ = false;
@@ -1590,10 +1594,10 @@ void RtmpPublisher::EnqueueVideo(
 
     if (lengthPrefixed.empty()) return;
 
-    if (queue_.size() >= kSoftQueueLimit) {
-        DropToNextKeyframeLocked();
+    if (videoQueue_.size() >= kSoftVideoQueueLimit) {
+        DropVideoAndSyncAudioLocked();
     }
-    if (queue_.size() >= kHardQueueLimit) {
+    if (videoQueue_.size() >= kHardVideoQueueLimit) {
         droppedVideoPackets_.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -1603,7 +1607,7 @@ void RtmpPublisher::EnqueueVideo(
     pkt.isKeyFrame = isKey;
     pkt.pts100ns = pts100ns;
     pkt.payload = std::move(lengthPrefixed);
-    queue_.push_back(std::move(pkt));
+    videoQueue_.push_back(std::move(pkt));
     queueCv_.notify_one();
 }
 
@@ -1612,8 +1616,8 @@ void RtmpPublisher::EnqueueAudio(const uint8_t* aacData, size_t size, int64_t pt
 
     std::lock_guard<std::mutex> lk(queueMutex_);
     if (stopRequested_) return;
-    if (queue_.size() >= kHardQueueLimit) {
-        return;
+    while (audioQueue_.size() >= kHardAudioQueueLimit) {
+        audioQueue_.pop_front();
     }
 
     QueuedPacket pkt{};
@@ -1621,50 +1625,39 @@ void RtmpPublisher::EnqueueAudio(const uint8_t* aacData, size_t size, int64_t pt
     pkt.isKeyFrame = false;
     pkt.pts100ns = pts100ns;
     pkt.payload.assign(aacData, aacData + size);
-    queue_.push_back(std::move(pkt));
+    audioQueue_.push_back(std::move(pkt));
     queueCv_.notify_one();
 }
 
-void RtmpPublisher::DropToNextKeyframeLocked() {
-    // Preserve audio packets while dropping buffered video packets up to the newest keyframe
-    // so viewers never see corrupted P-frames when internet upload briefly stalls.
-    size_t lastKeyIdx = queue_.size();
-    for (size_t i = queue_.size(); i > 0; --i) {
-        if (queue_[i - 1].isVideo && queue_[i - 1].isKeyFrame) {
+void RtmpPublisher::DropVideoAndSyncAudioLocked() {
+    // Drop queued video packets up to the newest IDR keyframe AND trim audio to match that
+    // keyframe's timestamp so viewers stay 100% in lip-sync after any brief upload stall.
+    size_t lastKeyIdx = videoQueue_.size();
+    for (size_t i = videoQueue_.size(); i > 0; --i) {
+        if (videoQueue_[i - 1].isKeyFrame) {
             lastKeyIdx = i - 1;
             break;
         }
     }
-    if (lastKeyIdx == queue_.size() || lastKeyIdx == 0) {
-        // No newer keyframe yet; trim oldest video packets only if severely backed up.
-        if (queue_.size() >= kHardQueueLimit - 16) {
-            std::deque<QueuedPacket> kept;
-            uint64_t dropped = 0;
-            for (auto& p : queue_) {
-                if (!p.isVideo) {
-                    kept.push_back(std::move(p));
-                } else {
-                    ++dropped;
-                }
-            }
-            queue_.swap(kept);
+    if (lastKeyIdx == videoQueue_.size() || lastKeyIdx == 0) {
+        if (videoQueue_.size() >= kHardVideoQueueLimit - 16) {
+            const uint64_t dropped = static_cast<uint64_t>(videoQueue_.size());
+            const int64_t latestPts = videoQueue_.back().pts100ns;
+            videoQueue_.clear();
             droppedVideoPackets_.fetch_add(dropped, std::memory_order_relaxed);
+            while (!audioQueue_.empty() && audioQueue_.front().pts100ns < latestPts - 100'000LL) {
+                audioQueue_.pop_front();
+            }
         }
         return;
     }
 
-    std::deque<QueuedPacket> kept;
-    uint64_t dropped = 0;
-    for (size_t i = 0; i < queue_.size(); ++i) {
-        if (i < lastKeyIdx && queue_[i].isVideo) {
-            ++dropped;
-        } else {
-            kept.push_back(std::move(queue_[i]));
-        }
-    }
-    queue_.swap(kept);
-    if (dropped > 0) {
-        droppedVideoPackets_.fetch_add(dropped, std::memory_order_relaxed);
+    const int64_t keyPts = videoQueue_[lastKeyIdx].pts100ns;
+    videoQueue_.erase(videoQueue_.begin(), videoQueue_.begin() + static_cast<ptrdiff_t>(lastKeyIdx));
+    droppedVideoPackets_.fetch_add(static_cast<uint64_t>(lastKeyIdx), std::memory_order_relaxed);
+
+    while (!audioQueue_.empty() && audioQueue_.front().pts100ns < keyPts) {
+        audioQueue_.pop_front();
     }
 }
 
@@ -1692,7 +1685,7 @@ RtmpStatsSnapshot RtmpPublisher::GetStats() const {
     s.reconnectCount = reconnectCount_.load(std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lk(queueMutex_);
-        s.queuedPackets = queue_.size();
+        s.queuedPackets = videoQueue_.size() + audioQueue_.size();
     }
     return s;
 }
@@ -1738,6 +1731,9 @@ void RtmpPublisher::NetworkThreadMain() {
     bool waitingForKeyframe = true;
     bool baseAnchored = false;
     int64_t basePts100ns = 0;
+    int64_t lastSentVideoPts100ns = 0;
+    bool hasSentVideo = false;
+    bool hasSentAudio = false;
     uint32_t lastVideoTsMs = 0;
     uint32_t lastAudioTsMs = 0;
     uint32_t pktSincePump = 0;
@@ -1774,6 +1770,10 @@ void RtmpPublisher::NetworkThreadMain() {
         sentAudioSeq = false;
         waitingForKeyframe = true;
         baseAnchored = false;
+        basePts100ns = 0;
+        lastSentVideoPts100ns = 0;
+        hasSentVideo = false;
+        hasSentAudio = false;
         lastVideoTsMs = 0;
         lastAudioTsMs = 0;
 
@@ -1788,7 +1788,8 @@ void RtmpPublisher::NetworkThreadMain() {
                     return false;
                 }
                 // Discard stale buffered packets while offline so live stream resumes at current time.
-                queue_.clear();
+                videoQueue_.clear();
+                audioQueue_.clear();
                 queueCv_.wait_for(lk, std::chrono::seconds(2), [this]() { return stopRequested_; });
                 if (stopRequested_) {
                     reconnecting_.store(false, std::memory_order_release);
@@ -1816,19 +1817,68 @@ void RtmpPublisher::NetworkThreadMain() {
 
         {
             std::unique_lock<std::mutex> lk(queueMutex_);
-            queueCv_.wait_for(lk, std::chrono::milliseconds(50), [this]() {
-                return !queue_.empty() || stopRequested_;
-            });
+            auto canEmitNow = [&]() -> bool {
+                if (stopRequested_) return true;
+                if (waitingForKeyframe) {
+                    return !videoQueue_.empty();
+                }
+                if (!videoQueue_.empty() && !audioQueue_.empty()) return true;
+                if (!videoQueue_.empty()) return true;
+                if (!audioQueue_.empty()) {
+                    // Send audio promptly if within 45 ms of video; otherwise wait briefly for video interleave.
+                    if (!hasSentVideo || audioQueue_.front().pts100ns <= lastSentVideoPts100ns + 450'000LL) {
+                        return true;
+                    }
+                }
+                return false;
+            };
 
-            if (queue_.empty()) {
-                if (stopRequested_) {
+            queueCv_.wait_for(lk, std::chrono::milliseconds(25), canEmitNow);
+
+            if (waitingForKeyframe) {
+                while (!videoQueue_.empty() && !videoQueue_.front().isKeyFrame) {
+                    videoQueue_.pop_front();
+                }
+                if (!videoQueue_.empty() && !videoDecoderConfig_.empty()) {
+                    pkt = std::move(videoQueue_.front());
+                    videoQueue_.pop_front();
+                    videoCfgSnap = videoDecoderConfig_;
+                    // Discard pre-keyframe audio so every emitted AAC packet has exact 21.33 ms spacing
+                    // starting cleanly at pts >= basePts100ns (zero compressed first delta or dup 0 ms).
+                    while (!audioQueue_.empty() && audioQueue_.front().pts100ns < pkt.pts100ns) {
+                        audioQueue_.pop_front();
+                    }
+                    hasPkt = true;
+                } else if (stopRequested_) {
                     break;
                 }
             } else {
-                pkt = std::move(queue_.front());
-                queue_.pop_front();
-                videoCfgSnap = videoDecoderConfig_;
-                hasPkt = true;
+                // Strictly interleave video and audio in chronological PTS order on the wire.
+                const bool haveV = !videoQueue_.empty();
+                const bool haveA = !audioQueue_.empty();
+                if (haveV && haveA) {
+                    if (audioQueue_.front().pts100ns <= videoQueue_.front().pts100ns) {
+                        pkt = std::move(audioQueue_.front());
+                        audioQueue_.pop_front();
+                    } else {
+                        pkt = std::move(videoQueue_.front());
+                        videoQueue_.pop_front();
+                    }
+                    hasPkt = true;
+                } else if (haveV) {
+                    pkt = std::move(videoQueue_.front());
+                    videoQueue_.pop_front();
+                    hasPkt = true;
+                } else if (haveA) {
+                    pkt = std::move(audioQueue_.front());
+                    audioQueue_.pop_front();
+                    hasPkt = true;
+                } else if (stopRequested_) {
+                    break;
+                }
+                if (hasPkt) {
+                    videoCfgSnap = videoDecoderConfig_;
+                }
             }
         }
 
@@ -1842,22 +1892,14 @@ void RtmpPublisher::NetworkThreadMain() {
         }
 
         if (waitingForKeyframe) {
-            if (!pkt.isVideo || !pkt.isKeyFrame) {
-                continue; // Wait for clean IDR keyframe before starting stream
-            }
-            if (videoCfgSnap.empty()) {
-                continue;
-            }
             if (!sendSequenceHeaders(videoCfgSnap)) {
                 if (!handleDisconnectAndReconnect()) {
                     break;
                 }
                 continue;
             }
-            if (!baseAnchored) {
-                basePts100ns = pkt.pts100ns;
-                baseAnchored = true;
-            }
+            basePts100ns = pkt.pts100ns;
+            baseAnchored = true;
             waitingForKeyframe = false;
         }
 
@@ -1867,10 +1909,12 @@ void RtmpPublisher::NetworkThreadMain() {
         bool sendOk = true;
 
         if (pkt.isVideo) {
-            if (tsMs < lastVideoTsMs) {
-                tsMs = lastVideoTsMs;
+            if (hasSentVideo && tsMs <= lastVideoTsMs) {
+                tsMs = lastVideoTsMs + 1;
             }
             lastVideoTsMs = tsMs;
+            lastSentVideoPts100ns = pkt.pts100ns;
+            hasSentVideo = true;
             BuildVideoFrameTag(config_.codec, pkt.isKeyFrame, pkt.payload, flvScratch);
             sendOk = client.SendVideoTag(tsMs, flvScratch.data(), flvScratch.size(), &wire);
             if (sendOk) {
@@ -1880,10 +1924,11 @@ void RtmpPublisher::NetworkThreadMain() {
             if (!sentAudioSeq) {
                 continue;
             }
-            if (tsMs < lastAudioTsMs) {
-                tsMs = lastAudioTsMs;
+            if (hasSentAudio && tsMs <= lastAudioTsMs) {
+                tsMs = lastAudioTsMs + 1;
             }
             lastAudioTsMs = tsMs;
+            hasSentAudio = true;
             BuildAudioFrameTag(pkt.payload, flvScratch);
             sendOk = client.SendAudioTag(tsMs, flvScratch.data(), flvScratch.size(), &wire);
             if (sendOk) {

@@ -172,7 +172,7 @@ bool RecordingSession::Start(
     lastTelemetry100ns_ = sessionStart100ns_;
 
     // 3. Connect live RTMP/RTMPS stream (if streaming) & open optional local container (.mkv/.mp4/raw)
-    const std::string writingApp = "DualAMDRec 2.4.0 (" +
+    const std::string writingApp = "DualAMDRec 2.4.1 (" +
                                    WideToUtf8(captureDevice.info.description) + " DXGI + " +
                                    WideToUtf8(encodeDevice.info.description) + " AMF)";
 
@@ -186,22 +186,22 @@ bool RecordingSession::Start(
             audio_->Stop();
             audio_.reset();
         }
+        audioMixer_.SetDesktopActive(false);
         audioMixer_.SetMicActive(false);
+        audioMixer_.Stop();
         desktopAudioActive_ = false;
         micActive_ = false;
         audioActive_ = false;
     };
 
     auto startAudioInputs = [&](bool wantDesktop, bool wantMic, AudioMixer::OutputCallback outCb) {
-        audioMixer_.Initialize(std::move(outCb), opts.micGainDb, opts.micStartMuted);
-
         if (wantDesktop) {
             audio_ = std::make_unique<WasapiLoopbackCapture>();
             std::string audioErr;
-            auto onDesktopPcm = [this](const uint8_t* pcm, size_t bytes, int64_t pts100ns) {
-                audioMixer_.ProcessDesktopPcm16(pcm, bytes, pts100ns);
+            auto onDesktopFloat = [this](const float* frames, size_t count) {
+                audioMixer_.PushDesktopFloat(frames, count);
             };
-            if (audio_->Start(sessionStart100ns_, std::move(onDesktopPcm), audioErr)) {
+            if (audio_->Start(opts.audioDeviceIndex, std::move(onDesktopFloat), audioErr)) {
                 desktopAudioActive_ = true;
             } else {
                 LogWarn("WASAPI desktop loopback unavailable (" + audioErr + "); continuing without desktop audio.");
@@ -213,18 +213,10 @@ bool RecordingSession::Start(
         if (wantMic) {
             mic_ = std::make_unique<WasapiMicCapture>();
             std::string micErr;
-            WasapiMicCapture::MicAudioCallback onMicFloat;
-            if (desktopAudioActive_) {
-                onMicFloat = [this](const float* frames, size_t count, int64_t) {
-                    audioMixer_.PushMicFloat(frames, count);
-                };
-            } else {
-                onMicFloat = [this](const float* frames, size_t count, int64_t pts100ns) {
-                    audioMixer_.ProcessMicOnlyFloat(frames, count, pts100ns);
-                };
-            }
+            auto onMicFloat = [this](const float* frames, size_t count, int64_t) {
+                audioMixer_.PushMicFloat(frames, count);
+            };
             if (mic_->Start(sessionStart100ns_, opts.micDeviceIndex, std::move(onMicFloat), micErr)) {
-                audioMixer_.SetMicActive(true);
                 micActive_ = true;
             } else {
                 LogWarn("WASAPI microphone unavailable (" + micErr + "); continuing without microphone.");
@@ -234,6 +226,16 @@ bool RecordingSession::Start(
         }
 
         audioActive_ = desktopAudioActive_ || micActive_;
+        if (audioActive_) {
+            std::string mixErr;
+            if (!audioMixer_.Start(sessionStart100ns_, std::move(outCb), opts.micGainDb, opts.micStartMuted, mixErr)) {
+                LogWarn("AudioMixer failed to start (" + mixErr + "); disabling audio.");
+                stopAudioInputs();
+                return;
+            }
+            audioMixer_.SetDesktopActive(desktopAudioActive_);
+            audioMixer_.SetMicActive(micActive_);
+        }
     };
 
     if (rawOnly_) {
@@ -571,22 +573,31 @@ void RecordingSession::PollTelemetry() {
     const double outMb = static_cast<double>(outBytes) / (1024.0 * 1024.0);
 
     std::ostringstream line;
+    const auto audioTel = audioActive_ ? audioMixer_.GetTelemetry() : AudioMixerTelemetry{};
+    auto fmtLevel = [](int32_t dbfs) -> std::string {
+        if (dbfs <= -70) return "--";
+        return std::to_string(dbfs) + "dB";
+    };
+
     if (streaming_ && rtmpPublisher_) {
         const auto rtmpStats = rtmpPublisher_->GetStats();
         const double upKbps = (static_cast<double>(rtmpStats.bytesSent - prevStreamBytes_) * 8.0) / (dtSec * 1000.0);
         prevStreamBytes_ = rtmpStats.bytesSent;
 
         line << "\r" << (rtmpStats.reconnecting ? "RECONN" : (rtmpStats.connected ? "LIVE  " : "WAIT  "))
-             << " | Cap: " << std::fixed << std::setprecision(1) << capFps
-             << " | Enc: " << std::setprecision(1) << encFps
-             << " | Drop: " << capStats.droppedFrames
-             << " | Up: " << std::setprecision(0) << upKbps << " kbps"
-             << " | NetDrop: " << rtmpStats.droppedVideoPackets;
+             << " | Cap:" << std::fixed << std::setprecision(1) << capFps
+             << " | Enc:" << std::setprecision(1) << encFps
+             << " | Drop:" << capStats.droppedFrames
+             << " | Up:" << std::setprecision(0) << upKbps << "k"
+             << " | ND:" << rtmpStats.droppedVideoPackets;
         if (saveLocalFile_) {
-            line << " | File: " << std::setprecision(1) << outMb << " MB";
+            line << " | File:" << std::setprecision(1) << outMb << "MB";
+        }
+        if (desktopAudioActive_) {
+            line << " | D:" << fmtLevel(audioTel.desktopPeakDbfs);
         }
         if (micActive_) {
-            line << " | Mic: " << (audioMixer_.IsMicMuted() ? "MUTE" : "ON  ");
+            line << " | M:" << (audioMixer_.IsMicMuted() ? "MUTE" : fmtLevel(audioTel.micPeakDbfs));
         }
         line << "    ";
     } else {
@@ -596,7 +607,7 @@ void RecordingSession::PollTelemetry() {
              << " | Copy+Map: " << std::setprecision(2) << capStats.avgCopyMapMs << " ms"
              << " | Output: " << std::setprecision(2) << outMb << " MB";
         if (micActive_) {
-            line << " | Mic: " << (audioMixer_.IsMicMuted() ? "MUTE" : "ON  ");
+            line << " | Mic: " << (audioMixer_.IsMicMuted() ? "MUTE" : fmtLevel(audioTel.micPeakDbfs));
         }
         line << "      ";
     }
@@ -656,7 +667,7 @@ bool RecordingSession::Stop(RecordingSummary& outSummary, std::string& errorOut)
         encStats = encoder_->GetStats();
     }
 
-    // 3. Stop WASAPI mic & desktop loopback capture, flush mixer & AAC encoder
+    // 3. Stop WASAPI mic & desktop loopback capture, stop master-clock mixer, flush AAC encoder
     uint64_t micFrames = 0;
     if (mic_) {
         mic_->Stop();
@@ -667,11 +678,10 @@ bool RecordingSession::Stop(RecordingSummary& outSummary, std::string& errorOut)
         audio_->Stop();
         audio_.reset();
     }
-    if (!desktopAudioActive_ && micActive_) {
-        audioMixer_.FlushMicOnly();
-    }
-    const uint64_t audioFrames = audioMixer_.EmittedFrames();
+    audioMixer_.SetDesktopActive(false);
     audioMixer_.SetMicActive(false);
+    audioMixer_.Stop();
+    const uint64_t audioFrames = audioMixer_.EmittedFrames();
     muxerReady_.store(false, std::memory_order_release);
     desktopAudioActive_ = false;
     micActive_ = false;

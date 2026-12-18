@@ -1,4 +1,5 @@
 #include "amf/amf_runtime.hpp"
+#include "audio/wasapi_capture.hpp"
 #include "audio/wasapi_mic_capture.hpp"
 #include "common/cli_options.hpp"
 #include "common/hr_util.hpp"
@@ -594,6 +595,17 @@ int main(int argc, char** argv) {
         if (!hasSelection) {
             dualamd::LogWarn(err);
         }
+        return 0;
+    }
+
+    if (opts.listAudio) {
+        std::vector<dualamd::AudioOutputDeviceInfo> outputs;
+        std::string err;
+        if (!dualamd::WasapiLoopbackCapture::EnumerateDevices(outputs, err)) {
+            dualamd::LogError(err);
+            return 1;
+        }
+        dualamd::WasapiLoopbackCapture::PrintDeviceList(outputs, opts.audioDeviceIndex, std::cout);
         return 0;
     }
 
